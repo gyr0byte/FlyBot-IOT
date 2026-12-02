@@ -107,6 +107,8 @@ def main(argv=None) -> int:
         bot = start_bot(link.contract)
     log.info("controller %s, reset_on_reboot %s, seed %s, load snapshot %s, save snapshot %s", cfg.controller,
              cfg.experiment.reset_on_reboot, cfg.seed, cfg.persistence.load_on_start, cfg.persistence.save_on_exit)
+    if cfg.controller == "neural":
+        log.info("effective neural circuit %s (%s)", brain.ctrl.circuit.name, brain.ctrl.circuit.path)
     if not link.start():
         log.warning("broker not reachable yet; will keep retrying (is it running?)")
     stop = threading.Event()
