@@ -73,7 +73,8 @@ def run_lockstep(sim: Simulation, done: Callable[[Simulation], bool],
         st.waits += 1
         deadline = time.perf_counter() + (probe_ms if free_run else wait_ms) / 1000.0
         matched = False
-        while not matched:
+        # An inbound sleep or mode command can end the expectation during the wait.
+        while not matched and sim.expect_command():
             remaining = deadline - time.perf_counter()
             if remaining <= 0:
                 break
@@ -87,7 +88,7 @@ def run_lockstep(sim: Simulation, done: Callable[[Simulation], bool],
             st.matched += 1
             in_row = 0
             free_run = False
-        elif not free_run:
+        elif not free_run and sim.expect_command():
             st.timeouts += 1
             in_row += 1
             if in_row >= max_timeouts:
