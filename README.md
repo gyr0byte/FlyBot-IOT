@@ -84,7 +84,7 @@ in `firmware/include/secrets.h` (git-ignored).
 | 2 | Local Mosquitto broker with users and ACL | ✅ done (Mosquitto 2.1.4, ACL test 182/182) |
 | 3 | Simulator | ✅ done (lockstep about 20x real time; learning-experiment support added in Phase 5) |
 | 4 | Brain skeleton + rule-based baseline | ✅ done (baseline, re-measured with independent trials: 84% / 61% / 97%, see [brain/README.md](brain/README.md)) |
-| 5 | Neural brain | in progress: 5.1–5.12 done (neural steering 79% / 49% / 91%; mushroom body and dopamine learning: punishment learned and mostly cue-specific, reward untestable at ceiling; hunger and fear, habituation on the robot, sleep with consolidation, lesions and explanations, save and restore, Brian2 check; see [brain/README.md](brain/README.md)). Next: 5.13 FlyWire circuit |
+| 5 | Neural brain | 5.1–5.12 implemented. The designed circuit recorded 79% / 49% / 91% navigation success in simulation. 5.13A–B verified the local FlyWire anatomy and ran the opt-in [hybrid FlyWire-derived circuit](analysis/flywire/RUNTIME.md) in the existing engine. Comparative simulation remains Phase 5.13C. |
 | 6 | ESP32 firmware | written and compiled, **not flashed** (no hardware yet): edge logic ported from the simulator and cross-checked bit for bit, contract messages checked against the Python contract, Wi-Fi/MQTT/portal, flash 52 %, RAM 23 %; see [docs/firmware-summary.md](docs/firmware-summary.md) and the [bring-up checklist](docs/hardware-bringup.md) |
 | 7 | Integration with the real robot | not started (needs the firmware) |
 | 8 | Logger and database | ✅ done (module of the brain program: SQLite on D:, reliability counts, CSV export, read API; see [brain/README.md](brain/README.md#logger-phase-8)) |

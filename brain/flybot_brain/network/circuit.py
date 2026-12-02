@@ -179,7 +179,12 @@ def load_circuit(path: str | Path) -> Circuit:
     mpath = path / "manifest.yaml"
     if not mpath.exists():
         _fail(str(path), "manifest.yaml missing")
-    m = yaml.safe_load(mpath.read_text(encoding="utf-8")) or {}
+    try:
+        m = yaml.safe_load(mpath.read_text(encoding="utf-8"))
+    except yaml.YAMLError as exc:
+        raise CircuitError(f"{mpath}: invalid YAML") from exc
+    if not isinstance(m, dict):
+        _fail(str(mpath), "expected a mapping")
     if m.get("format") != FORMAT:
         _fail("manifest.yaml", f"format must be {FORMAT}, got {m.get('format')!r}")
     for key in ("name", "source", "inputs", "outputs", "projections"):
@@ -452,7 +457,14 @@ def _load_modulation(path: Path, groups, projections, neurons) -> list[Modulatio
             idx = compartments.get(tg, {}).get(comp)
             if not idx:
                 _fail(where, f"compartment {comp!r} not found for group {tg!r} in neurons.csv")
-            out.append(ModulationRow(mg, mi, tg, min(idx), max(idx) + 1, comp))
+            ordered = sorted(idx)
+            start = previous = ordered[0]
+            for index in ordered[1:]:
+                if index != previous + 1:
+                    out.append(ModulationRow(mg, mi, tg, start, previous + 1, comp))
+                    start = index
+                previous = index
+            out.append(ModulationRow(mg, mi, tg, start, previous + 1, comp))
             continue
         if not has_range:
             _fail(where, "needs target_from/target_to or compartment")

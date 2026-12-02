@@ -5,7 +5,7 @@ One Python program, `python -m flybot_brain`, made of separate modules:
 | Module | Status | Job | MQTT user |
 |---|---|---|---|
 | `core.py` + `controllers/` | **Phase 4–5** | Contract rules, control ticks, baseline and neural controllers | `brain` |
-| `network/` + `circuits/` | **Phase 5** | Spiking network engine with dopamine-gated plasticity; circuits as data (designed now, FlyWire in 5.13) | – |
+| `network/` + `circuits/` | **Phase 5** | Spiking network engine with dopamine-gated plasticity, with a designed circuit and an optional FlyWire-derived hybrid | – |
 | `logger/` | **Phase 8** | Every `flybot/01/#` message → SQLite, on the brain's connection; CSV export; read API | `brain` |
 | `bot/` | **Phase 10** | Telegram alerts and commands, own connection with a narrow ACL | `bot` |
 
@@ -40,6 +40,11 @@ From the `brain` folder:
 Other options: `--config <yaml>`, `--seed N`, `--no-logger`, `--no-bot`, `-v`. **Ctrl+C** stops it cleanly: it saves snapshot
 `latest` and publishes `brain/status` offline. `--no-persistence` neither loads nor saves `latest`
 (each learning-experiment animal starts naive).
+
+**FlyWire (Phase 5.13B).** First generate the ignored runtime folder from the local structural export,
+then select `--config config/flywire.yaml` from `brain/`. The YAML preserves the shipped controller
+parameters and uses a separate snapshot directory. Dataset snapshots must match the circuit file and
+conversion-policy fingerprint. See the [generation commands and evidence](../analysis/flywire/RUNTIME.md).
 
 **Seeds.** With `--reset-on-reboot`, the n-th robot boot the brain sees (n = boot-ID changes since
 it started) is re-seeded with `trial_seed(seed, n)`: the base seed for the first boot, then a seed
@@ -254,7 +259,7 @@ in the report.
 | Obstacle avoidance, slowing near obstacles, wandering without odour | **designed rules**, the same motor layer as the baseline | `controllers/motor.py`, `motor:` config |
 
 The circuit itself is designed for now: sizes, wiring and weights are design choices (the manifest
-says so). Step 5.13 swaps it for FlyWire connectome data without changing the engine.
+says so). The opt-in Phase 5.13B hybrid reuses the engine with a FlyWire-derived learning subgraph.
 
 **The designed circuit** (2,241 neurons, 31,152 connections). The olfactory front end, which
 steers, is 170 neurons and 1,400 connections:
@@ -847,8 +852,9 @@ neurons: neurons.csv                 # optional
 modulation: modulation.csv           # optional
 ```
 
-- **`scale`** (> 0) converts each connection's `weight` into synaptic input: designed strength, or a
-  FlyWire synapse count. A pathway can be retuned without touching `connections.csv`.
+- **`scale`** (> 0) converts each connection's stored `weight` into synaptic input. The hybrid
+  transforms FlyWire counts offline with a declared log-count policy before applying this scale.
+  A pathway can be retuned without touching `connections.csv`.
 - **`plastic` / `plasticity`:** a plastic projection must give `rule` (only `three_factor` in v1),
   `lr` > 0, `tau_elig_ms` > 0 and `w_min` ≤ `w_max`, in the same units as `weight`. Its initial
   weights must lie within those bounds, and it may not contain `mod` connections. Optional
@@ -899,7 +905,8 @@ Per-neuron identity: for FlyWire, the root id, cell type and mushroom body compa
 
 Says which modulator neuron gates the plastic synapses onto which target neurons:
 - give either a half-open index range `[target_from, target_to)`, or a `compartment` label from
-  `neurons.csv` (FlyWire: dopamine neuron → MBON compartment);
+  `neurons.csv` (FlyWire: dopamine neuron → MBON compartment). The loader expands a compartment
+  into exact contiguous runs, preserving gaps between non-adjacent member indices;
 - the target group must be the post group of a plastic projection.
 
 ### `state_modulation` (optional manifest key)

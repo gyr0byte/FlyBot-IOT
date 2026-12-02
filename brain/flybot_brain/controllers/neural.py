@@ -16,12 +16,13 @@ The circuit is data (config neural.circuit), so the designed and FlyWire circuit
 """
 from __future__ import annotations
 
+import hashlib
 import math
 import random
 
 import numpy as np
 
-from ..config import BrainConfig
+from ..config import FLYWIRE_RUNTIME, REPO, BrainConfig
 from ..network import CircuitError, Network, load_circuit
 from .base import Controller, Decision, Inputs
 from .motor import MotorLayer
@@ -38,13 +39,37 @@ class NeuralController(Controller):
         self.sleep_p = cfg.sleep
         self.motor_p = cfg.motor
         self.seed = cfg.seed
-        circuit = load_circuit(self.p.circuit_path())
-        missing = [b for b in REQUIRED_INPUTS if b not in circuit.inputs] + \
-                  [b for b in REQUIRED_OUTPUTS if b not in circuit.outputs]
-        if missing:
-            raise CircuitError(f"circuit {circuit.name!r} lacks bindings needed by the neural controller: {missing}")
+        path = self.p.circuit_path()
+        flywire = path.resolve() == (REPO / FLYWIRE_RUNTIME).resolve()
+        try:
+            circuit = load_circuit(path)
+            source = circuit.manifest.get("source")
+            is_dataset = isinstance(source, dict) and source.get("kind") == "dataset"
+            if flywire and (not is_dataset or source.get("dataset") != "FlyWire 783"):
+                raise CircuitError("the FlyWire runtime path requires a converted FlyWire 783 circuit")
+            missing = [b for b in REQUIRED_INPUTS if b not in circuit.inputs] + \
+                      [b for b in REQUIRED_OUTPUTS if b not in circuit.outputs]
+            if missing:
+                raise CircuitError(f"circuit {circuit.name!r} lacks bindings needed by the neural controller: {missing}")
+            net = Network(circuit, seed=cfg.seed)
+        except (OSError, ValueError, TypeError, KeyError, AttributeError) as exc:
+            if not flywire:
+                raise
+            raise CircuitError(f"{exc}. Generate a fresh FlyWire circuit from the repository root with "
+                               r"brain\.venv\Scripts\python.exe -B brain\tools\make_flywire_circuit.py. "
+                               "See analysis/flywire/RUNTIME.md.") from exc
         self.circuit = circuit
-        self.net = Network(circuit, seed=cfg.seed)
+        self.circuit_fingerprint = None
+        if is_dataset:
+            digest = hashlib.sha256()
+            files = ["manifest.yaml", "groups.csv", "connections.csv"]
+            files.extend(circuit.manifest[k] for k in ("neurons", "modulation") if k in circuit.manifest)
+            for name in files:
+                data = (path / name).read_bytes()
+                digest.update(len(data).to_bytes(8, "big"))
+                digest.update(data)
+            self.circuit_fingerprint = digest.hexdigest()
+        self.net = net
         gi = {g: i for i, g in enumerate(self.net.group_names)}
         outs = [o for o in ("steer_left", "steer_right", "approach", "avoid") if o in circuit.outputs]
         self.out_idx = {o: [gi[g] for g in circuit.outputs[o]] for o in outs}
@@ -140,19 +165,24 @@ class NeuralController(Controller):
             self.net.relax(dt_ms, self.p.forget_tau_s * 1000.0)
 
     def state_dict(self) -> dict:
-        return {"feeding": self.feeding, "circuit": self.circuit.name, "n_plastic": int(self.net.p_raw.size),
+        state = {"feeding": self.feeding, "circuit": self.circuit.name, "n_plastic": int(self.net.p_raw.size),
                 "plastic": [round(float(w), 6) for w in self.net.plastic_weights()],
                 "stable": [round(float(w), 6) for w in self.net.stable_depression()],
                 "pref_lt": self.pref_lt, "pref_odr": self.pref_odr}
+        if self.circuit_fingerprint is not None:
+            state["circuit_fingerprint"] = self.circuit_fingerprint
+        return state
 
     def load_state(self, state: dict) -> None:
-        self.feeding = bool(state.get("feeding", False))
+        if self.circuit_fingerprint is not None and state.get("circuit_fingerprint") != self.circuit_fingerprint:
+            raise ValueError("snapshot fingerprint does not match this dataset circuit or conversion policy")
         if "plastic" in state:
             if state.get("circuit") != self.circuit.name or state.get("n_plastic") != self.net.p_raw.size:
                 raise ValueError(f"snapshot was saved with circuit {state.get('circuit')!r} "
                                  f"({state.get('n_plastic')} plastic synapses), not {self.circuit.name!r} "
                                  f"({self.net.p_raw.size})")
             self.net.set_plastic_weights(state["plastic"], state.get("stable"))   # older snapshots: no stable part
+        self.feeding = bool(state.get("feeding", False))
         self.pref_lt, self.pref_odr = state.get("pref_lt"), state.get("pref_odr")
 
     # ------------------------------------------------------------------ brain/weights (contract 3.11)

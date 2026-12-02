@@ -70,6 +70,21 @@ def test_neurons_and_modulation_files_are_optional(tmp_path):
     assert c2.neurons is None and c2.modulation == []
 
 
+def test_noncontiguous_compartment_does_not_depress_intervening_neurons(tmp_path):
+    manifest, groups, edges, neurons, _ = base()
+    for n in neurons:
+        n["compartment"] = "target" if n["index"] in (0, 2) else "other"
+    edges.extend(("pn_out", 0, i, 1.0, "exc") for i in (1, 2))
+    modulation = [{"modulator_group": "dan", "modulator_index": 0, "target_group": "out",
+                   "compartment": "target"}]
+    circuit = build(tmp_path, manifest, groups, edges, neurons, modulation)
+    net = Network(circuit)
+    net.elig[:] = 1
+    initial = net.p_raw.copy()
+    net._depress(np.array([net.offset["dan"]]))
+    assert net.p_post[net.p_raw < initial].tolist() == [net.offset["out"], net.offset["out"] + 2]
+
+
 # ----------------------------------------------------------------------------- loader: rejects
 
 def reject(tmp_path, match, **parts):

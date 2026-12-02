@@ -1,0 +1,72 @@
+# Explicit experimental config. Generate the local circuit first (analysis/flywire/RUNTIME.md).
+# Controller parameters match brain.yaml. Snapshot files are kept in a separate directory.
+controller: neural
+seed: 1
+experiment:
+  reset_on_reboot: false
+timing:
+  ttl_ms: 300
+  state_every_ms: 200
+  sleep_repeat_ms: 5000
+  stale_ms: 250
+  status_every_s: 10
+  weights_every_ms: 2000
+  backlog_warn: 40
+persistence:
+  dir: .local/brain/flywire-783/snapshots
+  load_on_start: true
+  save_on_exit: true
+  restore_lesions: false
+baseline:
+  smooth_alpha: 0.35
+  detect: 0.02
+  arrive: 0.85
+  leave_ratio: 0.7
+  speed: 0.7
+  turn_gain: 0.9
+  diff_deadband: 0.03
+  steer_full_at: 0.3
+motor:
+  slow_cm: 60
+  avoid_cm: 22
+  avoid_turn: 0.55
+  avoid_ms: 1000
+  wander_speed: 0.45
+  wander_curve: 0.25
+  wander_change_ms: 1500
+neural:
+  circuit: data/flywire/runtime-783
+  smooth_ms: 100
+  detect_hz: 2.0
+  arrive_hz: 145.0
+  leave_ratio: 0.7
+  turn_gain: 1.0
+  diff_deadband: 0.05
+  steer_full_hz: 120.0
+  speed_far: 0.7
+  speed_near: 0.6
+  speed_full_hz: 100.0
+  valence_smooth_ms: 300
+  valence_min_hz: 2.0
+  valence_gain: 2.0
+  drive_min: -1.0
+  drive_max: 1.5
+  reward_pulse_ms: 300
+  speed_drive_min: 0.4
+  forget_tau_s: 0
+  pref_alpha: 0.05
+states:
+  hunger_rise_s: 600
+  hunger_start: 0.0
+  fear_jump: 0.5
+  fear_tau_s: 20
+sleep:
+  auto: true
+  dark_below: 0.1
+  dark_for_s: 20
+  light_above: 0.25
+  light_for_s: 2
+  consolidate_tau_s: 60
+logger:
+  enabled: true
+  retention_days: 7

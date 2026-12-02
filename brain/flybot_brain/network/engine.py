@@ -166,12 +166,12 @@ class Network:
 
     def set_plastic_weights(self, raw, stable=None) -> None:
         raw = np.asarray(raw, dtype=np.float64)
-        if raw.shape != self.p_raw.shape:
-            raise ValueError(f"expected {self.p_raw.size} plastic weights, got {raw.size}")
+        if raw.shape != self.p_raw.shape or not np.isfinite(raw).all():
+            raise ValueError(f"expected {self.p_raw.size} finite plastic weights")
+        st = np.zeros_like(raw) if stable is None else np.asarray(stable, dtype=np.float64)
+        if st.shape != raw.shape or not np.isfinite(st).all():
+            raise ValueError(f"expected {raw.size} finite stable depressions")
         self.p_raw = np.clip(raw, self.p_wmin, self.p_wmax)
-        st = np.zeros_like(self.p_raw) if stable is None else np.asarray(stable, dtype=np.float64)
-        if st.shape != self.p_raw.shape:
-            raise ValueError(f"expected {self.p_raw.size} stable depressions, got {st.size}")
         self.p_stable = np.clip(st, 0.0, np.maximum(self.p_raw0 - self.p_raw, 0.0))
         self.e_w[self.p_idx] = self.p_raw * self.p_factor
         self.plastic_changes += 1

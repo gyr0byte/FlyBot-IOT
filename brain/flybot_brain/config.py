@@ -12,6 +12,7 @@ import yaml
 
 REPO = Path(__file__).resolve().parents[2]
 DEFAULT_CONFIG = REPO / "brain" / "config" / "brain.yaml"
+FLYWIRE_RUNTIME = "data/flywire/runtime-783"
 
 
 @dataclass

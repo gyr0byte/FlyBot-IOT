@@ -1,6 +1,6 @@
 # FlyWire 783 structural extraction
 
-Phase 5.13A extracts a right-side olfactory and mushroom-body subgraph from the adult female FlyWire connectome. It produces directed anatomical counts and transmitter evidence for a later model conversion. The live controller continues to use `brain/circuits/designed`.
+Phase 5.13A extracts a right-side olfactory and mushroom-body subgraph from the adult female FlyWire connectome. It produces directed anatomical counts and transmitter evidence for the optional runtime model. The shipped neural circuit is `brain/circuits/designed`.
 
 ## Inputs and reproduction
 
@@ -73,4 +73,4 @@ The ignored `data/flywire/derived-783/` contains `manifest.json`, `neurons.csv`,
 
 Zenodo labels the release CC BY 4.0. FlyWire's public-release guidelines specify CC BY-NC 4.0. This project follows the more conservative noncommercial terms and keeps the derived exports local until redistribution terms are confirmed. The manifest carries the consortium, wiring, annotation revision and transmitter credits. The two data notices describe datasets and do not grant a license to FlyBot source code. [Zenodo rights](https://zenodo.org/records/10676866) · [FlyWire usage guidelines](https://join.flywire.ai/guidelines) · [Pinned annotation credits](https://github.com/flyconnectome/flywire_annotations/blob/a83b2776d60d5764cef36b927f5f9679c16c47a2/README.md#how-to-cite)
 
-Phase 5.13B should consume the evidence through a separate offline converter to the [existing runtime circuit format](../../brain/README.md#circuit-file-format-version-1). It needs explicit design decisions for LIF dynamics and pathway gains, the robot's odour-to-PN encoding, the MBON-to-wheel decoding, and the robot reward/punishment-to-DAN assignments. Review compartment-resolved modulation and polarity handling before the converter accepts edges with unresolved signs. These model choices are separate from the released anatomical connectivity and transmitter evidence. Benchmark and verify the optional circuit locally before awake lockstep behavioural comparisons under an approved protocol.
+Phase 5.13B consumes this evidence through a separate offline converter. See the [runtime modelling policy, opt-in setup and smoke results](RUNTIME.md).

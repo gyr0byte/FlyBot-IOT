@@ -425,18 +425,17 @@ class Brain:
 
     def restore(self, data: dict) -> None:
         internal = data["internal"]
-        self.hun = float(internal["hun"])
-        self.fear = float(internal["fear"])
-        self.hab = float(internal.get("hab", 0.0))
+        hun, fear, hab = float(internal["hun"]), float(internal["fear"]), float(internal.get("hab", 0.0))
+        if data.get("controller") == self.cfg.controller:
+            self.ctrl.load_state(data.get("controller_state", {}))
+            self.weights_dirty = True
+        self.hun, self.fear, self.hab = hun, fear, hab
         sl = data.get("sleep") or {}
         self.asleep = bool(sl.get("asleep", False))
         self.sleep_why = sl.get("why", "user") if sl.get("why") in ("dark", "light", "user") else "user"
         self.sleep_armed = bool(sl.get("armed", True))
         if self.asleep:
             self.next_sleep_repeat = 0                       # tell the robot again at the next tick
-        if data.get("controller") == self.cfg.controller:
-            self.ctrl.load_state(data.get("controller_state", {}))
-            self.weights_dirty = True
         saved = [t for t in data.get("lesions", []) if isinstance(t, str)]
         for t in sorted(self.lesions - set(saved)):          # the snapshot's lesion set, nothing else
             self.set_lesion(t, False)
