@@ -35,6 +35,8 @@ class SentLog {
 public:
     static constexpr int kCap = 64;  // 3.2 s at 20 Hz: older answers are not counted
     void sent(uint32_t seq, int64_t t_ms);
+    Opt<int64_t> lookup(uint32_t seq) const;
+    void forget(uint32_t seq);
     Opt<int64_t> answered(uint32_t rs);  // the send time, once; none if unknown or already used
 
 private:

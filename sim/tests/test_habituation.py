@@ -20,7 +20,7 @@ def stimulus(h, speed=SLOW, start_cm=60.0, every=40, rest_ms=5000):
         h.drive_brain(every, 0.0, 0.0, every=every)
         h.e.on_distance(d, d, h.now)
         d -= speed * every / 1000
-    h.e.on_distance(None, None, h.now)                        # gone
+    h.e.on_distance(140.0, 140.0, h.now)                      # stimulus gone, valid background echo
     h.drive_brain(max(50, rest_ms - (h.now - t0)), 0.0, 0.0)   # >= one update: the event is emitted there
     new = [ev for ev in h.collect()[before:] if ev["e"] == "escape"]
     assert len(new) <= 1

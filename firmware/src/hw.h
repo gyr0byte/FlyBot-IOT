@@ -22,7 +22,8 @@ void us_trigger();                    // start a measurement (skipped if the las
 bool us_poll(flybot::Opt<double>& cm, int64_t& echo_end_us);
 
 // --- motors: TB6612, -1 .. +1 per wheel (already ramped and capped by the edge mixer) ---
-void motors(double left, double right, bool enable);   // enable = false: standby (STBY low)
+void motor_pwm(flybot::Wheels wheels);  // reflex task only
+void motor_standby(bool enable);        // serialize with app safety state
 
 // --- RGB LED (WS2812B), on-board LED, buzzer ---
 void led(flybot::Rgb c);

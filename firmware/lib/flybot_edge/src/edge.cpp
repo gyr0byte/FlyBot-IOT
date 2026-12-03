@@ -112,6 +112,7 @@ bool Edge::in_fallback() const {
 
 void Edge::enter_fallback(FallbackWhy why, int64_t now) {
     if (in_fallback()) return;
+    invalidate_motion(now);
     set_state(State::Fallback);
     fallback_since_ = now;
     good_count_ = 0;
@@ -141,16 +142,13 @@ void Edge::leave_fallback(State to, int64_t now) {
 }
 
 void Edge::enter_mode_state(int64_t now) {
-    escape_return_.reset();
+    invalidate_motion(now);
     if (mode == Mode::Estop) {
         leave_fallback(State::Estop, now);
         set_state(State::Estop);
     } else if (mode == Mode::Manual) {
         leave_fallback(State::Manual, now);
         set_state(State::Manual);
-    } else if (!connected_) {
-        set_state(State::Cloud);
-        enter_fallback(FallbackWhy::MqttLost, now);
     } else {
         leave_fallback(State::Cloud, now);
         set_state(State::Cloud);
@@ -160,54 +158,99 @@ void Edge::enter_mode_state(int64_t now) {
 
 // ---------------------------------------------------------------------------- inputs
 
+void Edge::invalidate_motion(int64_t now) {
+    context_since_ = now;
+    motor_cmd_.reset();
+    manual_cmd_.reset();
+    last_valid_motor_.reset();
+    good_count_ = 0;
+    last_good_ms_.reset();
+    watchdog_ref_ = now;
+    if (state == State::Escape) {
+        set_state(escape_return_.value_or(State::Cloud));
+        escape_end_ms_ = now;
+    }
+    escape_return_.reset();
+    escape_pending_ = false;
+    has_prev_reading_ = false;
+    loom_hits_ = 0;
+    approach_n_ = 0;
+    out = mixer_.apply(0, 0, now, true);
+}
+
 void Edge::on_link(bool up, int64_t now, FallbackWhy why_lost) {
+    if (up == connected_) return;
+    invalidate_motion(now);
     connected_ = up;
-    if (up && !connected_at_) connected_at_ = now;
-    if (!up && state == State::Cloud) enter_fallback(why_lost, now);
+    if (up) connected_at_ = now;
+    else {
+        connected_at_.reset();
+        if (state == State::Cloud && auto_authorized_) enter_fallback(why_lost, now);
+    }
 }
 
 void Edge::on_mode(const CmdMode& msg, int64_t now, bool retained) {
+    if (retained && mode == Mode::Estop && msg.m != Mode::Estop) return;
     StreamKey key = StreamKey::of(Topic::CmdMode, msg.src);
     if (retained)  // rule 10: retained = current state; (re)start the stream, never drop it
         streams.remember(key, msg.seq, msg.up, now);
     else if (!streams.accept(key, msg.seq, msg.up, now))
         return;
-    bool changed = msg.m != mode;
-    mode = msg.m;
+    on_authorized_mode(msg.m, now);
+}
+
+void Edge::on_authorized_mode(Mode next, int64_t now) {
+    bool changed = next != mode || !mode_known;
+    mode = next;
     mode_known = true;
     if (state == State::Boot) {
+        if (mode != Mode::Auto) initial_auto_allowed_ = false;
         status_dirty = true;
         return;
     }
     if (changed) {
+        auto_authorized_ = false;
         enter_mode_state(now);
         status_dirty = true;
     }
 }
 
-void Edge::on_motor(const CmdMotor& msg, int64_t now) {
+void Edge::on_motor(const CmdMotor& msg, int64_t now, Opt<int64_t> received, bool current_context) {
     if (!streams.accept(StreamKey::of(Topic::CmdMotor), msg.seq, msg.up, now)) return;
-    last_valid_motor_ = now;
-    motor_cmd_ = Command{msg.l, msg.r, now + msg.ttl};
+    int64_t at = received.value_or(now);
+    int64_t expires = at + py_min(msg.ttl, cfg_.watchdog_ms);
+    if (!current_context || !connected_ || mode != Mode::Auto || !odour_ready_ || !valid_range(now) ||
+        state == State::Boot || state == State::Sleep || now >= expires || at < context_since_) {
+        good_count_ = 0;
+        return;
+    }
+    auto_authorized_ = true;
+    last_valid_motor_ = at;
+    motor_cmd_ = Command{msg.l, msg.r, expires};
     if (in_fallback() && mode == Mode::Auto) {
         // Section 5.1 (4): 3 consecutive valid commands, each within the previous one's ttl.
-        if (last_good_ms_ && now - *last_good_ms_ <= last_good_ttl_)
+        if (last_good_ms_ && at - *last_good_ms_ <= last_good_ttl_)
             good_count_ += 1;
         else
             good_count_ = 1;
-        last_good_ms_ = now;
+        last_good_ms_ = at;
         last_good_ttl_ = msg.ttl;
         if (good_count_ >= cfg_.leave_fallback_good) {
+            invalidate_motion(now);
             leave_fallback(State::Cloud, now);
-            watchdog_ref_ = now;
+            motor_cmd_ = Command{msg.l, msg.r, expires};
+            last_valid_motor_ = at;
         }
     }
 }
 
-void Edge::on_manual(const CmdManual& msg, int64_t now) {
+void Edge::on_manual(const CmdManual& msg, int64_t now, Opt<int64_t> received) {
     if (!streams.accept(StreamKey::of(Topic::CmdManual, msg.src), msg.seq, msg.up, now)) return;
-    last_valid_manual_ = now;
-    manual_cmd_ = Command{msg.l, msg.r, now + msg.ttl};
+    int64_t at = received.value_or(now);
+    int64_t expires = at + py_min(msg.ttl, cfg_.watchdog_ms);
+    if (!connected_ || mode != Mode::Manual || !odour_ready_ || !valid_range(now) ||
+        state == State::Boot || now >= expires || at < context_since_) return;
+    manual_cmd_ = Command{msg.l, msg.r, expires};
 }
 
 void Edge::on_sleep(const CmdSleep& msg, int64_t now) {
@@ -218,12 +261,13 @@ void Edge::on_sleep(const CmdSleep& msg, int64_t now) {
         last_sleep_true_ = now;
         if (state != State::Sleep) {
             leave_fallback(State::Sleep, now);
-            escape_return_.reset();
+            invalidate_motion(now);
+            auto_authorized_ = false;
             set_state(State::Sleep);
         }
     } else if (state == State::Sleep) {
+        invalidate_motion(now);
         set_state(State::Cloud);
-        watchdog_ref_ = now;
     }
 }
 
@@ -240,8 +284,19 @@ void Edge::approach_push(const ApproachPoint& p) {
 }
 
 void Edge::on_distance(Opt<double> raw_cm, Opt<double> filtered_cm, int64_t now) {
-    dist_cm_ = filtered_cm;
-    bool reflexes = (state == State::Cloud || state == State::Manual || state == State::Fallback) && !battery_cut;
+    const auto valid = [](Opt<double> d) { return d && *d >= cfg::US_MIN_CM && *d <= cfg::US_MAX_CM; };
+    if (!valid(raw_cm) || !valid(filtered_cm)) {
+        range_at_.reset();
+        dist_cm_.reset();
+        return;
+    }
+    if (!valid_range(now)) invalidate_motion(now);
+    range_at_ = now;
+    had_valid_range_ = true;
+    dist_cm_ = py_min(*raw_cm, *filtered_cm);
+    bool reflexes = !battery_cut && odour_ready_ &&
+        ((auto_authorized_ && (state == State::Cloud || state == State::Fallback)) ||
+         (state == State::Manual && motion_allowed(now)));
     if (std::fabs(out.l - out.r) > cfg_.loom_max_turn) last_turn_ms_ = now;
     bool turning = now - last_turn_ms_ < cfg_.loom_turn_holdoff_ms;
     if (!raw_cm || !has_prev_reading_ || turning) {
@@ -375,25 +430,43 @@ void Edge::start_escape(const EdgeEvent& ev, double resp, int64_t now) {
 
 // ---------------------------------------------------------------------------- main step
 
+bool Edge::valid_range(int64_t now) const {
+    return range_at_ && now - *range_at_ <= cfg_.dist_valid_ms;
+}
+
+bool Edge::motion_allowed(int64_t now) const {
+    if (!odour_ready_ || battery_cut || !valid_range(now)) return false;
+    if (state == State::Cloud) return motor_cmd_ && now < motor_cmd_->expires_ms;
+    if (state == State::Manual) return manual_cmd_ && now < manual_cmd_->expires_ms;
+    if (state == State::Fallback) return auto_authorized_;
+    return state == State::Escape && now < escape_turn_until_;
+}
+
 Wheels Edge::update(int64_t now) {
     int64_t dt = !last_update_ ? 0 : now - *last_update_;
     last_update_ = now;
     if (in_fallback()) stats.fallback_ms += dt;
+    if (!valid_range(now) && had_valid_range_) {
+        invalidate_motion(now);
+        had_valid_range_ = false;
+    }
 
-    // Boot: wait for odour warm-up and the retained mode (or 2 s after connecting).
+    // Complete mode discovery over MQTT before authorizing initial automatic fallback.
     if (state == State::Boot) {
-        if (!boot_t0_) boot_t0_ = now;
-        bool mode_decided = mode_known || (connected_at_ && now - *connected_at_ >= cfg_.boot_mode_wait_ms);
-        bool timed_out = now - *boot_t0_ >= cfg_.boot_link_timeout_ms;
-        if (odour_ready_ && (mode_decided || timed_out)) enter_mode_state(now);
+        bool mode_decided = connected_ &&
+            (mode_known || (connected_at_ && now - *connected_at_ >= cfg_.boot_mode_wait_ms));
+        if (odour_ready_ && (mode_decided || mode == Mode::Estop)) {
+            auto_authorized_ = mode == Mode::Auto && initial_auto_allowed_;
+            enter_mode_state(now);
+        }
     }
 
     if (state == State::Sleep && now - last_sleep_true_ > cfg_.sleep_timeout_ms) {
+        invalidate_motion(now);
         set_state(State::Cloud);  // brain gone while we slept
-        watchdog_ref_ = now;
     }
 
-    if (state == State::Cloud) {
+    if (state == State::Cloud && auto_authorized_ && valid_range(now) && odour_ready_) {
         int64_t ref = py_max(watchdog_ref_, last_valid_motor_.value_or(0));
         if (now - ref > cfg_.watchdog_ms) enter_fallback(FallbackWhy::CmdTimeout, now);
     }
@@ -416,15 +489,20 @@ Wheels Edge::update(int64_t now) {
             tgt = {0.0, 0.0};
         }
     }
-    if (state != State::Escape) tgt = target(now);
+    if (state != State::Escape && motion_allowed(now)) {
+        tgt = target(now);
+        // Never ramp through positive forward demand after a close echo.
+        if (*dist_cm_ < cfg_.obstacle_stop_cm && out.l + out.r > 0)
+            immediate = true;
+    }
 
-    if (state == State::Estop || state == State::Boot || state == State::Sleep || battery_cut) {
+    if (!motion_allowed(now)) {
         tgt = {0.0, 0.0};
         immediate = true;
     }
     out = mixer_.apply(tgt.l, tgt.r, now, immediate);
 
-    if (escape_pending_ && state == State::Escape) {
+    if (escape_pending_ && state == State::Escape && motion_allowed(now)) {
         escape_pending_ = false;
         EdgeEvent ev = escape_pending_ev_;
         ev.has_lat = true;
@@ -437,7 +515,7 @@ Wheels Edge::update(int64_t now) {
 Wheels Edge::target(int64_t now) {
     if (state == State::Cloud) return obstacle_stop(live(motor_cmd_, now));
     if (state == State::Manual) return obstacle_stop(live(manual_cmd_, now));  // section 5.1 (2)
-    if (state == State::Fallback) return wander(now);
+    if (state == State::Fallback) return obstacle_stop(wander(now));
     return {0.0, 0.0};
 }
 

@@ -1,4 +1,4 @@
-# boot: warm-up hold, mode wait, link timeout, retained estop, late mode
+# boot: warm-up hold, mode wait, retained estop
 cfg boot_mode_wait_ms 409f400000000000
 cfg boot_link_timeout_ms 40c3880000000000
 cfg odour_warmup_ms 40b3880000000000

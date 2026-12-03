@@ -1,8 +1,10 @@
 # Task 013A ESP32 commissioning readiness and hardware safety audit
 
-**Verdict: NOT READY for hardware commissioning.** The current image must stay off motor-powered hardware and the production MQTT listener. Seven safety blockers and four commissioning blockers are recorded below. Offline compilation, host checks and unpowered inspection can precede the corrections. Treat an isolated ESP32-only flash as a later bench step with an approved image, motor supply physically disconnected and test credentials.
+**Verdict: NOT READY for hardware commissioning.** Task 013B.1 corrected the reproduced software paths below. Physical acceptance and the Task 013B.2 TLS and provisioning gates remain open. Keep motor power isolated and external production MQTT blocked through the staged acceptance gates.
 
 Audit baseline: `f3175def9b70ed80a1935c470888ddba19cbd123`. This report uses tracked source, installed package metadata, manufacturer documentation and focused local checks. Physical measurements, firmware flashing, live ESP32 MQTT and Azure operation remain outside the evidence. The operator left the VM deallocated with external TCP 8883 blocked. [Cloud commissioning record](azure-commissioning.md)
+
+The inventory, source line references and findings below describe the Task 013A baseline. The [Task 013B.1 closure](#task-013b1-software-closure) records the changes and current gates.
 
 ## Firmware architecture and subsystem inventory
 
@@ -143,3 +145,42 @@ PlatformIO uses the pinned toolchain/cache on D: and writes build outputs under 
 ## Verification in this audit
 
 PlatformIO version query, threshold comparison, Python edge probe, C++ portable edge probe and both X.509 disassembly checks passed. The probes reproduced selected source findings, including stale demand on mode release, offline fallback, residual output at TTL and manual output beyond 500 ms. The C++ compile used only the portable edge and stream sources on the Windows host. The installed SDK binary was inspected in place. A full firmware build, physical flashing and Azure testing were outside Task 013A.
+
+## Task 013B.1 software closure
+
+The clean starting tip was `070c7b0066faa115f7d11c6b3cc1ba632334be52`. The native baseline probe compiled and exited 0 after reproducing four unsafe observations. The source-path safety assertions exited 1 with four failures. Their evidence covers the UART branch, shared queue path, portal ordering and range predicates.
+
+| Finding | Baseline evidence | Software disposition |
+| --- | --- | --- |
+| P0-1 | `m` could call the motor driver with enable asserted regardless of edge E-STOP. | Removed direct UART drive. Serial `stop` asserts the same latched inhibit as MQTT. Reboot and the watchdog diagnostic inhibit before waiting. |
+| P0-2 | Valid mode frames used a zero-wait send to the 64-entry input queue with no recovery on queue full. | MQTT validates and sequences mode in the synchronized actuator gate and lowers standby in the same critical section. The gate retains stop and transition revisions across rapid stop/release and reconnect. The portable test covers full-queue generations and a superseded reflex snapshot. |
+| P0-3 | A command cached before or during E-STOP produced positive output after explicit release. Dequeue supplied its TTL origin. | Mode, link, sleep, fallback, calibration and range-fault boundaries invalidate old demand and reset ramp state. Queued movement carries local receipt time, a gate generation and the referenced sensor sample time. Motor/manual commands must reference a recent sensor sent after the applicable boundary. Retained motor, manual and sleep deliveries are discarded. A live, sequence-valid authorized mode change clears E-STOP and fresh control is required before cloud or manual motion. |
+| P0-4 | At 300 ms TTL expiry the mixed output was 0.77. At 505 ms a manual demand with valid 1000 ms TTL still drove. | The earlier of TTL and the 500 ms watchdog is exclusive. Command expiry clears mixed output immediately. Independently authorized escape and fallback retain their own rules. Tests cover the millisecond before, at and after expiry, queued delay and crossing the 32-bit uptime boundary. |
+| P0-5 | At 60 s the offline cold-start probe drove forward after warm-up with no echo and no broker mode evidence. | Cold startup remains inhibited pending MQTT mode discovery and calibration. The ESP32 requires a successful QoS 1 mode SUBACK before starting the default-mode wait. Online initial auto can fall back with valid range after mode discovery. An established auto session retains local fallback across link loss with verified range. Live E-STOP release does not arm fallback. |
+| P0-6 | The setup portal started a synchronous Wi-Fi scan before publishing its shared inhibit. | Portal request lowers standby immediately and holds it through the scan and until restart. P1-4 uses the same inhibit before restarting MQ-3 warm-up. Only the current calibration generation can finish it. |
+| P0-7 | Missing echoes counted as clear, and a stuck-high input could leave the last sample live indefinitely. | Both raw and filtered echoes must be within 2–400 cm. An invalid sample or age greater than 200 ms inhibits all movement, including fallback and escape. A new valid sample restores range eligibility. Cloud/manual also require a fresh command, while an already authorized fallback may resume on verified range. |
+
+### Final output and residual safety limits
+
+GPIO 23's output latch is loaded low before configuring the pin as an output and before setting motor directions and attaching PWM. Only the reflex writes motor PWM and raises STBY. It checks edge authorization, range, time, calibration, portal and battery before PWM and rechecks after PWM under the same ESP32 spinlock used for synchronous inhibit. A stop committed between those checks lowers STBY and prevents the old reflex snapshot from raising it. The Toshiba truth table gives high-impedance motor outputs at STBY low. Verify the documented external 10 kΩ pull-down through reset and brownout, and independently isolate the TB6612 VM supply. High-impedance standby allows coasting. [TB6612FNG datasheet, p. 4](https://toshiba-semicon-storage.com/info/TB6612FNG_datasheet_en_20141001.pdf?did=10660&prodName=TB6612FNG#page=4) · [Pin map](pin-map.md)
+
+After a mode frame is validated and accepted in the critical section, STBY is cleared by the same code path with one GPIO register write and zero reflex queue waits. PWM is cleared on the next serviced reflex iteration, nominally 5 ms. There is no measured wall-clock ceiling for MQTT transport, callback scheduling, lock acquisition, stalled firmware or physical stopping time. Bench work must scope STBY and PWM under load, verify the external pull-down and independent cutoff with the MCU reset or unpowered, and test unplugged, stuck-low, stuck-high and stale echo.
+
+Revision 10 motor/manual frames echo `rs` without echoing `bid`. Clearing the in-memory ledger at boot and on link changes and requiring a recent current-context sample eliminates reuse of known old samples. A delayed frame whose `rs` collides with a newly emitted sequence after reboot cannot be authenticated to the current boot by this wire format. An E-STOP is RAM-latched in the current boot. Across power loss it depends on the retained broker copy, with cold startup inhibited before broker mode discovery. A stop published while the link is down cannot reach the robot at that time. An independent physical cutoff remains the commissioning gate.
+
+The shared lifecycle and range changes apply to the digital twin, including the 5 s simulated and 60 s physical warm-up difference. Simulator edge timing still uses simulated uptime. Echo faults now change future trajectories and potentially experimental outcomes. The frozen protocol, source bundle, seeds, dataset and outputs keep their original attribution.
+
+### Verification results
+
+| Check | Exit | Result |
+| --- | --- | --- |
+| MinGW compile of the Task 013A `edge_probe.cpp` against the starting `edge.cpp` and `streams.cpp`, then execution | 0 / 0 | Reproduced P0-3, both P0-4 deadlines and P0-5. |
+| `sim/.venv/Scripts/python.exe -B .tmp/task-013b1/baseline_paths.py` | 1 | Failed on the unsafe source paths for P0-1, P0-2, P0-6 and P0-7. |
+| `sim/.venv/Scripts/python.exe -B firmware/tools/gen_vectors.py` | 0 | Regenerated 25 firmware parity fixtures using their existing fixed tests and seeds. |
+| `D:\Tools\pio-venv\Scripts\pio.exe test -e native` | 0 | 36 passed across edge, message and cross-language parity tests. |
+| `D:\Tools\pio-venv\Scripts\pio.exe run -e esp32dev` | 0 | The installed SDK linked an image using placeholder settings. |
+| `sim/.venv/Scripts/python.exe -B firmware/tools/check_messages.py` and `firmware/tools/check_config.py` | 0 / 0 | 1,280 generated messages matched. All 49 thresholds matched except the intentional warm-up difference. |
+| From `sim`, `.venv/Scripts/python.exe -B -m pytest -p no:cacheprovider --basetemp D:\Python\FlyBot\.tmp\task-013b1\pytest-final -m 'not broker' -q` | 0 | 365 passed, five broker tests deselected. |
+| From `sim`, `.venv/Scripts/python.exe -B ../.tmp/task-013b1/run_local_mqtt.py` | 0 | Five tests passed against an authenticated, isolated, nonpersistent Mosquitto listener on loopback. This exercised the Python simulator and MQTT driver. |
+
+Task 013B.2 should establish a reproducible TLS binary with certificate-date verification and close effective provisioning and endpoint policy. Scheduled bench work still requires motor power isolation, verification of the real GPIO and watchdog behavior, and measured calibration, cutoff, and E-STOP timing before powered trials.

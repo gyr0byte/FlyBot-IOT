@@ -183,6 +183,9 @@ static std::string replay_edge(const std::string& file, int& updates) {
             CmdMotor m{static_cast<uint32_t>(num(t[2])), num(t[3]), hexd(t[4]), hexd(t[5]), num(t[6]),
                        static_cast<uint32_t>(num(t[7]))};
             e->on_motor(m, num(t[1]));
+        } else if (op == "stale_motor") {
+            CmdMotor m{static_cast<uint32_t>(num(t[2])), num(t[3]), 0, 0, 0, 0};
+            e->on_motor(m, num(t[1]), none, false);
         } else if (op == "manual") {
             CmdManual m{static_cast<uint32_t>(num(t[2])), num(t[3]), hexd(t[4]), hexd(t[5]), num(t[6]),
                         static_cast<uint32_t>(num(t[7])), {}};

@@ -32,7 +32,7 @@ Testing below refers to recorded repository evidence. The Azure acceptance repor
 | 4 · Baseline | Brain entry point, sensor-clocked control, stale-input handling and rule-based controller implemented. Unit tests and local MQTT simulator batches are documented in the [brain README](../brain/README.md). |
 | 5.1–5.12 · Neural controller | Designed circuit and LIF engine, receptor and antennal-lobe layers, steering, mushroom body and dopamine learning, hunger/fear, edge habituation, sleep, lesions, explanations and persistence implemented. Tests, simulation runs and an offline Brian2 comparison are documented in the [brain](../brain/README.md), [simulator](../sim/README.md) and [analysis](../analysis/README.md) READMEs. |
 | 5.13 · FlyWire | 5.13A structurally validated. 5.13B implements an opt-in hybrid. Formal-result ingestion and statistical analysis for Phase 5.13C remain pending. The default neural path uses designed connectivity. |
-| 6 · Firmware | Implemented and historically built for `esp32dev`. The [Task 013A audit](firmware-readiness-audit.md) found motor safety and TLS commissioning blockers. The [historical host evidence](firmware-summary.md) covers the portable edge and messages. Physical acceptance remains pending. |
+| 6 · Firmware | Task 013B.1 corrected the reproduced software actuator and command-lifecycle blockers from [Task 013A](firmware-readiness-audit.md#task-013b1-software-closure). The firmware builds for `esp32dev`. Physical acceptance and TLS commissioning remain pending. |
 | 7 · Robot integration | Pending physical bring-up and calibration. The [checklist](hardware-bringup.md) is the verification route for laptop MQTT, safety and initial trials. |
 | 8 · Logger and API | SQLite, reliability counters, retention, CSV export and FastAPI endpoints implemented. The offline trial importer validates simulator CSVs and Phase 5.13C artifacts, including returned ZIPs verified by the transfer kit. |
 | 9 · Dashboard | Login, live views, charts, controls and history implemented. Historical typecheck, build and 45/45 integrated checks with headless Chromium are recorded in the [overnight summary](overnight-summary.md). The browser smoke covered about one minute of live operation. |
@@ -122,7 +122,13 @@ On 2026-12-03 the operator commissioned signed release `64012dafd5bf16c8898f4346
 
 ## ESP32 readiness and hardware safety audit (Task 013A)
 
-The [readiness audit](firmware-readiness-audit.md) rates the current image **NOT READY** for hardware commissioning. It records seven P0 and four P1 blockers. The serial test can bypass e-stop, the reflex queue can lose a stop, and the portable C++ edge reproduced stale motion on mode release, residual expired output and offline fallback. The installed ESP32 X.509 library returns false for both certificate date predicates despite the firmware's NTP gate. Independent motor-power isolation, electrical measurements, board TLS and watchdog acceptance remain required.
+The [readiness audit](firmware-readiness-audit.md) recorded seven P0 and four P1 findings. The Task 013A baseline reproduced stale motion after release, residual expired output and blind offline fallback. The installed ESP32 X.509 library returns false for both certificate date predicates despite the firmware's NTP gate.
+
+## Actuator and command lifecycle corrections (Task 013B.1)
+
+The [closure register](firmware-readiness-audit.md#task-013b1-software-closure) maps the failing baseline and correction for P0-1 through P0-7 and P1-4. The ESP32 final standby gate now enforces a queue-independent stop and inhibits portal and calibration entry. Commands require a recent current-context sensor reference, expire from callback receipt time and stop mixed output when the applicable deadline is reached. Both edge implementations require verified range and retain eligible local fallback. Revision 10 cannot disambiguate a delayed response with a sequence that collides after reboot. The ESP32 image built, and 36 native, 365 deterministic simulator/contract and five loopback MQTT tests passed.
+
+**Hardware commissioning remains blocked.** Task 013B.2 owns the TLS date and provisioning work. Board measurements, wiring and pull-down verification, and independent motor-power isolation remain open. The edge corrections can affect future simulator outcomes. Historical experimental outputs remain attributed to the source commit recorded with them.
 
 ## Discrepancies, risks and remaining dependencies
 
@@ -135,7 +141,7 @@ The [readiness audit](firmware-readiness-audit.md) rates the current image **NOT
 
 ## Next work in dependency order
 
-1. Resolve the [Task 013A motor safety and firmware gates](firmware-readiness-audit.md#task-013b-scope-and-build-prerequisites) in Task 013B. Confirm hardware and wiring without power, then follow the staged checks with motor power isolated.
+1. Close the remaining TLS and provisioning blockers in Task 013B.2. Confirm hardware and wiring without power, then follow the [staged checks](firmware-readiness-audit.md#staged-acceptance-plan) with motor power isolated.
 2. During a separately authorized VM startup, verify automatic recovery and retained e-stop before allowing external ESP32 TLS. Verify certificate rejection, then exercise physical watchdog, fallback and movement safety before calibrated trials.
 3. Verify live Telegram, complete the dependency security review, and rehearse neural snapshot, broker and fresh-VM recovery.
 4. Ingest formal results and run the predeclared analysis, reevaluate historical sleep findings where applicable, and finish the research documentation, soak testing and demo rehearsal.

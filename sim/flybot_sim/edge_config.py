@@ -13,7 +13,7 @@ from dataclasses import dataclass, fields
 class EdgeConfig:
     # --- boot and mode (contract section 5.1) ---
     boot_mode_wait_ms: int = 2000        # wait this long for the retained cmd/mode, else auto
-    boot_link_timeout_ms: int = 10000    # no broker connection by then: leave boot anyway
+    boot_link_timeout_ms: int = 10000    # legacy scenario field; no longer arms offline boot
     odour_warmup_ms: int = 5000          # real MQ-3: minutes; shortened for development
 
     # --- commands and watchdog (contract sections 5, 5.1, 7) ---

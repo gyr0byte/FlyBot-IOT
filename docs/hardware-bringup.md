@@ -139,26 +139,22 @@ This is the project's most important early check: can two MQ-3s tell left from r
 
 ## 8. Motors, wheels off the ground (plan step 6.3)
 
-- [ ] Robot on a box, wheels free. TB6612 wired, STBY pull-down fitted, VM from the pack.
-- [ ] Power on: the wheels must not twitch during boot (STBY is low until the firmware enables it).
-- [ ] `m 0.3 0.3 1000`: both wheels turn **forward** for 1 s. If one turns backwards, set its
-      `MOTOR_*_INVERT` in config.h and reflash (or swap its two wires).
-- [ ] `m -0.3 -0.3 1000` backward; `m 0.4 -0.4 1000` turns clockwise (left forward, right back).
-- [ ] Find the smallest command that turns each wheel (`m 0.1 0.1`, `m 0.15 0.15`, ...). If it is above
-      0.2, set `MOTOR_MIN_DUTY` to that duty.
-- [ ] `m 0.85 0.85 2000` and `m 1 1 2000` sound the same: the duty cap (0.85) protects the 6 V motors.
-      Measure the motor current if you can (stall current should not trip the pack protection).
+Use the [staged acceptance gates](firmware-readiness-audit.md#staged-acceptance-plan). The serial console can latch a stop with `stop`. Drive checks use the authenticated manual mode over the isolated laptop broker.
 
-**Done when:** forward, backward and both turns work from the serial console.
+- [ ] With the TB6612 VM supply physically disconnected, verify the external STBY pull-down and scope STBY and both PWM pins during power-on, brownout, reset, recalibration and portal entry.
+- [ ] With a valid obstacle echo, saturate ordinary input and assert E-STOP during a manual demand. Check STBY, PWM, reconnect with retained E-STOP, and live release followed by a fresh manual demand.
+- [ ] After clearance for isolated motor power, lift the wheels, use a current-limited supply and keep the independent cutoff at hand. Use bounded manual demands to verify forward, reverse, both turns, the duty cap and direction. Exercise the independent cutoff and confirm safe current margins.
+
+**Done when:** the recorded output traces and isolated drive checks pass all applicable gates.
 
 ## 9. Wi-Fi and MQTT against the laptop broker (plan step 6.4)
 
 - [ ] On the laptop: `infra\start-broker.cmd` (LAN mode), and allow inbound TCP 1883 in the Windows
       firewall for the private network (see `infra/README.md`). Note the laptop's IP (`ipconfig`).
 - [ ] `secrets.h` (or the portal) has that IP, port 1883, user `esp32` and `MQTT_ESP32_PASS`.
-- [ ] **Wheels still off the ground:** with no brain running, the robot leaves `boot` after the warm-up,
-      gets no `cmd/motor`, and after 0.5 s enters `fallback` and wanders (contract section 5). The wheels
-      start turning; that is correct. To keep them still, e-stop from the dashboard first.
+- [ ] **Motor supply disconnected:** verify retained E-STOP on startup before checking fallback.
+      After live release and a fresh automatic command, remove the command stream and verify local
+      fallback with a valid echo. Unplug the ranger and verify output inhibition.
 - [ ] Reset the robot: the console shows `[wifi] connected` and `[mqtt] connected`; the on-board LED
       stays on; the buzzer plays the connected chirp.
 - [ ] Watch everything with the dashboard (`http://localhost:3000`) or, on the laptop:
@@ -169,7 +165,8 @@ This is the project's most important early check: can two MQ-3s tell left from r
   - [ ] `ping` once a second (`rtt` stays null until the brain answers).
 - [ ] Unplug the robot's power: within about 8 s the retained `status` becomes `{"st":"offline",...}`.
 - [ ] From the dashboard: **e-stop** → status `estop`, LED blinking red; **auto** → `cloud`; **manual**
-      and hold the drive pad (wheels still off the ground) → the wheels follow; release → they stop.
+      and hold the drive pad after receiving current sensor telemetry → verify the PWM and standby
+      response against the staged acceptance gates.
 - [ ] Press the reward and punish buttons: `reward` messages with `"src":"btn"` and the robot's `bid`.
 - [ ] Optional: check every message against the contract with the logger:
       run the brain (it includes the logger) for a minute, then

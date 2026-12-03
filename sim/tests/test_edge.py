@@ -18,6 +18,7 @@ class Harness:
         self.now = 0
         self.seq = {}
         self.events = []
+        self.healthy_echo = True
 
     def msg(self, topic, up=None, **fields):
         s = self.seq.get(topic, -1) + 1
@@ -28,6 +29,9 @@ class Harness:
         out = self.e.out
         for _ in range(ms // step):
             self.now += step
+            if self.healthy_echo and (self.e.range_at is None or self.now - self.e.range_at >= 100):
+                distance = self.e.dist_cm if self.e.dist_cm is not None else 140.0
+                self.e.on_distance(distance, distance, self.now)
             out = self.e.update(self.now)
             self.events += self.e.pop_events()
         return out
@@ -99,14 +103,14 @@ def test_retained_estop_at_boot_wins_and_blocks_motion():
     assert h.e.state == CLOUD
 
 
-def test_boot_without_broker_times_out_into_fallback():
+def test_boot_without_broker_stays_inhibited_even_with_valid_range():
     h = Harness()
     h.e.set_odour_ready(True)
     h.run(9990)
     assert h.e.state == BOOT
     h.run(20)
-    assert h.e.state == FALLBACK
-    assert h.events[-1] == {"e": "fallback_on", "why": "mqtt_lost"}
+    assert h.e.state == BOOT and h.e.out == (0.0, 0.0)
+    assert "fallback_on" not in h.kinds()
 
 
 # ----------------------------------------------------------------------------- cloud, TTL, watchdog
@@ -121,9 +125,9 @@ def test_cloud_follows_cmd_motor_after_ramp():
 def test_ttl_expiry_stops_motors_before_watchdog():
     h = Harness().boot()
     h.motor(0.6, 0.6, ttl=300)
-    assert h.run(250)[0] == pytest.approx(0.6)
-    out = h.run(200)        # 450 ms: ttl gone, watchdog not yet
-    assert h.e.state == CLOUD and out == (0.0, 0.0)
+    assert h.run(299, 1)[0] == pytest.approx(0.6)
+    assert h.run(1, 1) == (0.0, 0.0)
+    assert h.run(1, 1) == (0.0, 0.0) and h.e.state == CLOUD
 
 
 def test_watchdog_500ms_silence_enters_fallback():
@@ -220,8 +224,10 @@ def test_manual_obeys_cmd_manual_and_ignores_cmd_motor():
 
 def test_manual_silence_stops_but_does_not_fall_back():
     h = Harness().boot("manual")
-    h.manual()
-    h.run(2000)
+    h.manual(ttl=1000)
+    assert h.run(499, 1) == pytest.approx((0.5, 0.5))
+    assert h.run(1, 1) == (0.0, 0.0)
+    h.run(1, 1)
     assert h.e.state == MANUAL and h.e.out == (0.0, 0.0)
     assert "fallback_on" not in h.kinds()
 
@@ -425,3 +431,80 @@ def test_looming_still_detected_while_driving_almost_straight():
     h.drive_brain(300, 0.4, 0.35)               # gentle curve: difference 0.05
     looming(h, n=4)
     assert "escape" in h.kinds()
+
+
+@pytest.mark.parametrize("initial", [CLOUD, MANUAL, FALLBACK, ESCAPE, SLEEP])
+def test_stop_discards_demand_and_requires_fresh_control_after_live_release(initial):
+    h = Harness().boot("manual" if initial == MANUAL else "auto")
+    if initial == MANUAL:
+        h.manual()
+        assert h.run(100)[0] > 0
+    else:
+        demand = 0.0 if initial == ESCAPE else 0.5
+        h.drive_brain(100, demand, demand)
+        if initial == FALLBACK:
+            h.e.on_link(False, h.now)
+            h.e.on_link(True, h.now)
+            assert h.run(100)[0] > 0
+        elif initial == ESCAPE:
+            looming(h, n=4)
+            assert h.e.out[0] < 0
+        elif initial == SLEEP:
+            h.sleep(True)
+    assert h.e.state == initial
+    h.mode("estop")
+    h.motor(1, 1)
+    h.manual(1, 1)
+    assert h.run(20) == (0.0, 0.0)
+    h.e.on_link(False, h.now)
+    h.e.on_link(True, h.now)
+    h.mode("auto", retained=True)
+    assert h.run(20) == (0.0, 0.0) and h.e.state == ESTOP
+    h.mode("auto")
+    assert h.run(700) == (0.0, 0.0) and h.e.state == CLOUD
+    h.motor(0.5, 0.5)
+    assert h.run(100) == pytest.approx((0.5, 0.5))
+
+
+@pytest.mark.parametrize("raw", [None, 0.0, 401.0, float("nan")])
+def test_invalid_echo_overrides_cached_filtered_distance_and_clears_demand(raw):
+    h = Harness().boot("auto")
+    h.healthy_echo = False
+    h.motor()
+    assert h.run(100)[0] > 0
+    h.e.on_distance(raw, 140, h.now)
+    assert h.run(1, 1) == (0.0, 0.0)
+    h.e.on_distance(140, 140, h.now)
+    assert h.run(1, 1) == (0.0, 0.0)
+    h.motor()
+    assert h.run(100)[0] > 0
+
+
+def test_absent_and_stale_echo_inhibit_fallback_until_range_recovers():
+    h = Harness()
+    h.healthy_echo = False
+    h.boot("auto")
+    assert h.run(700) == (0.0, 0.0) and h.e.state == CLOUD
+    h.e.on_distance(150, 150, h.now)
+    h.e.on_link(False, h.now)
+    assert h.run(200)[0] > 0 and h.e.state == FALLBACK
+    assert h.run(1, 1) == (0.0, 0.0)
+    h.e.on_distance(150, 150, h.now)
+    assert h.run(100)[0] > 0
+
+
+def test_wake_and_recalibration_do_not_restore_cached_motion():
+    h = Harness().boot("auto")
+    h.motor(1, 1)
+    h.sleep(True)
+    h.motor(1, 1)
+    h.sleep(False, why="light")
+    assert h.run(600) == (0.0, 0.0) and h.e.state == CLOUD
+    h.motor(1, 1)
+    assert h.run(100)[0] > 0
+    h.e.invalidate_motion(h.now)
+    h.e.set_odour_ready(False)
+    h.motor(1, 1)
+    assert h.run(100) == (0.0, 0.0)
+    h.e.set_odour_ready(True)
+    assert h.run(600) == (0.0, 0.0)

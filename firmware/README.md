@@ -40,14 +40,14 @@ Without `secrets.h` the firmware still builds (placeholders) and opens the setup
 ## Tests on the PC
 
 ```powershell
-$env:PATH = "C:\MinGW\bin;$env:PATH"                     # any host gcc (see firmware-decisions.md, 10)
-D:\Tools\pio-venv\Scripts\pio test -e native             # 32 tests
+$env:PATH = "D:\Tools\mingw64\bin;$env:PATH"
+D:\Tools\pio-venv\Scripts\pio test -e native
 cd ..
 sim\.venv\Scripts\python -B firmware\tools\check_messages.py   # the C++-built messages vs the Python contract
 sim\.venv\Scripts\python -B firmware\tools\check_config.py     # config.h vs edge_config.py
 ```
 
-- `test_edge_unit`: hand-written tests of the edge logic, streams and sensing.
+- `test_edge_unit`: tests the actuator interlock, deadline boundaries, edge logic, streams and sensing.
 - `test_crosscheck`: replays `test/vectors/` (recorded from the Python edge module) and requires identical
   results: 100 040 control steps, 15 803 sensing steps, 8 972 arithmetic and 6 000 stream vectors.
 - `test_messages`: 1 507 payloads against the Python contract's verdicts; writes 1 280 built messages to
@@ -55,3 +55,6 @@ sim\.venv\Scripts\python -B firmware\tools\check_config.py     # config.h vs edg
 
 Regenerate the vectors after any change to `sim/flybot_sim/edge.py`, `edge_sensing.py`, `edge_config.py`
 or the contract schemas: `sim\.venv\Scripts\python -B firmware\tools\gen_vectors.py`.
+
+Serial `stop` latches E-STOP. Release it with an authorized live MQTT mode command. The serial
+console has no drive command. See the [bring-up gates](../docs/firmware-readiness-audit.md#staged-acceptance-plan).

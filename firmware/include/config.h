@@ -47,7 +47,7 @@ constexpr int PIN_STATUS_LED   = 2;   // on-board LED: connection status
 // ============================================================================ B. Edge thresholds (= edge_config.py)
 // --- boot and mode (contract section 5.1) ---
 constexpr int32_t BOOT_MODE_WAIT_MS       = 2000;    // wait this long for the retained cmd/mode, else auto
-constexpr int32_t BOOT_LINK_TIMEOUT_MS    = 10000;   // no broker connection by then: leave boot anyway
+constexpr int32_t BOOT_LINK_TIMEOUT_MS    = 10000;   // legacy config field; no longer arms offline boot
 constexpr int32_t ODOUR_WARMUP_MS         = 60000;   // real MQ-3 (sim: 5000, shortened for development)
 
 // --- commands and watchdog (contract sections 5, 5.1, 7) ---

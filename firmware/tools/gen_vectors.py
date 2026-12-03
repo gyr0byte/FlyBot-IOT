@@ -13,6 +13,7 @@ Edge vector lines (one call per line; d = double as 16 hex digits of its IEEE bi
   link <t> <0|1>
   mode <t> <retained> <m> <src> <seq> <up>
   motor <t> <seq> <up> <l:d> <r:d> <ttl> <rs>
+  stale_motor <t> <seq> <up>           observed sender sequence with no authorized demand
   manual <t> <seq> <up> <l:d> <r:d> <ttl> <rs> <src>
   sleep <t> <seq> <up> <s> <why>
   inv <topic>
@@ -164,8 +165,12 @@ class RecEdge(edge_mod.Edge):
         super().on_mode(msg, now, retained)
         self.tr.call(f"mode {now} {b(retained)} {msg['m']} {msg['src']} {msg['seq']} {msg['up']}", self)
 
-    def on_motor(self, msg, now):
-        super().on_motor(msg, now)
+    def on_motor(self, msg, now, *, current_context=True):
+        super().on_motor(msg, now, current_context=current_context)
+        if not current_context:
+            # Record stream tracking for an unattributed frame without authorizing its demand.
+            self.tr.call(f"stale_motor {now} {msg['seq']} {msg['up']}", self)
+            return
         self.tr.call(f"motor {now} {msg['seq']} {msg['up']} {d(msg['l'])} {d(msg['r'])} {msg['ttl']} {msg['rs']}", self)
 
     def on_manual(self, msg, now):
@@ -293,7 +298,7 @@ class FakeBrain:
             self.last_manual = t
             phase = (t // 1500) % 3
             l, r = [(0.5, 0.5), (0.4, -0.4), (0.0, 0.0)][phase]
-            self._send("cmd/manual", l=l, r=r, ttl=300, rs=0, src="dash-3fa2c1")
+            self._send("cmd/manual", l=l, r=r, ttl=300, rs=self.sim.last_sensors_seq or 0, src="dash-3fa2c1")
         pub = self.link.published
         while self.seen < len(pub):
             name, msg = pub[self.seen]
@@ -358,6 +363,9 @@ class Driver:
         self.e = RecEdge(cfg, random.Random(seed + 1).random)
         self.t = 0
         self.seq = {}
+        self.static_echo = False
+        self.last_echo = -100
+        self.distance = 140.0
 
     def nseq(self, key):
         self.seq[key] = self.seq.get(key, -1) + 1
@@ -367,6 +375,8 @@ class Driver:
         end = self.t + ms
         while self.t < end:
             self.t += 5
+            if self.static_echo and self.t - self.last_echo >= 100:
+                self.dist(self.distance)
             self.e.update(self.t)
             self.e.pop_events()
 
@@ -387,6 +397,8 @@ class Driver:
         self.e.on_sleep({"seq": self.nseq("sleep"), "up": self.t + 1, "s": s, "why": why}, self.t)
 
     def dist(self, raw, filt=None):
+        self.last_echo = self.t
+        self.distance = raw
         self.e.on_distance(raw, raw if filt is None and raw is not None else filt, self.t)
 
     def loom(self, start_cm, speed_cm_s, period_ms=40, until_cm=8.0):
@@ -401,6 +413,7 @@ class Driver:
         self.dist(None)
 
     def boot(self, warm=True, link=True, mode="auto"):
+        self.static_echo = True
         if link:
             self.e.on_link(True, self.t)
         if mode:
@@ -414,11 +427,11 @@ class Driver:
 
 
 def scripted(cfg: EdgeConfig):
-    # 1. boot: warm-up hold, 2 s mode wait, link timeout, retained estop wins
-    g = Driver("boot", cfg, 1, "boot: warm-up hold, mode wait, link timeout, retained estop, late mode")
+    # 1. boot: warm-up hold, 2 s mode wait, offline hold, retained estop wins
+    g = Driver("boot", cfg, 1, "boot: warm-up hold, mode wait, retained estop")
     g.e.on_link(True, g.t); g.run(1500); g.e.set_odour_ready(True); g.run(1000)       # auto after 2 s
     g.finish()
-    g = Driver("boot_timeout", cfg, 2, "boot without a broker: leaves boot after 10 s into fallback")
+    g = Driver("boot_timeout", cfg, 2, "boot without a broker: holds past the old 10 s fallback deadline")
     g.run(4000); g.e.set_odour_ready(True); g.run(7000); g.e.on_link(True, g.t); g.run(500)
     for _ in range(4):
         g.motor(0.3, 0.3); g.run(60)

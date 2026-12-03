@@ -34,6 +34,7 @@ int64_t g_trig_us = 0;
 volatile long g_enc_left = 0, g_enc_right = 0;
 
 static_assert(PIN_US_ECHO < 32, "the echo interrupt reads GPIO_IN_REG (pins 0-31)");
+static_assert(PIN_MOTOR_STBY < 32, "standby uses the GPIO 0-31 set/clear registers");
 
 void IRAM_ATTR echo_isr() {
     int64_t t = esp_timer_get_time();  // IRAM-safe, like the register read (no flash access in the ISR)
@@ -67,6 +68,9 @@ void motor_one(int ch, int in1, int in2, double v, bool invert, double trim) {
 }  // namespace
 
 void begin() {
+    motor_standby(false);             // preload the output latch before enabling the GPIO
+    pinMode(PIN_MOTOR_STBY, OUTPUT);
+
     analogReadResolution(12);
     for (int pin : {PIN_MQ3_LEFT, PIN_MQ3_RIGHT, PIN_LDR, PIN_BATTERY}) analogSetPinAttenuation(pin, ADC_11db);
 
@@ -75,8 +79,6 @@ void begin() {
     pinMode(PIN_US_ECHO, INPUT);
     attachInterrupt(digitalPinToInterrupt(PIN_US_ECHO), echo_isr, CHANGE);
 
-    pinMode(PIN_MOTOR_STBY, OUTPUT);
-    digitalWrite(PIN_MOTOR_STBY, LOW);  // standby until the reflex task enables the motors
     for (int pin : {PIN_MOTOR_AIN1, PIN_MOTOR_AIN2, PIN_MOTOR_BIN1, PIN_MOTOR_BIN2}) {
         pinMode(pin, OUTPUT);
         digitalWrite(pin, LOW);
@@ -169,11 +171,14 @@ bool us_poll(Opt<double>& cm, int64_t& echo_end_us) {
 
 // ---------------------------------------------------------------------------- outputs
 
-void motors(double left, double right, bool enable) {
-    if (!enable) left = right = 0.0;
-    motor_one(kChLeft, PIN_MOTOR_AIN1, PIN_MOTOR_AIN2, left, MOTOR_LEFT_INVERT, MOTOR_TRIM_LEFT);
-    motor_one(kChRight, PIN_MOTOR_BIN1, PIN_MOTOR_BIN2, right, MOTOR_RIGHT_INVERT, MOTOR_TRIM_RIGHT);
-    digitalWrite(PIN_MOTOR_STBY, enable ? HIGH : LOW);
+void motor_pwm(Wheels wheels) {
+    motor_one(kChLeft, PIN_MOTOR_AIN1, PIN_MOTOR_AIN2, wheels.l, MOTOR_LEFT_INVERT, MOTOR_TRIM_LEFT);
+    motor_one(kChRight, PIN_MOTOR_BIN1, PIN_MOTOR_BIN2, wheels.r, MOTOR_RIGHT_INVERT, MOTOR_TRIM_RIGHT);
+}
+
+void motor_standby(bool enable) {
+    if (enable) REG_WRITE(GPIO_OUT_W1TS_REG, 1u << PIN_MOTOR_STBY);
+    else REG_WRITE(GPIO_OUT_W1TC_REG, 1u << PIN_MOTOR_STBY);
 }
 
 void led(Rgb c) {

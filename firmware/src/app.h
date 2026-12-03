@@ -19,16 +19,14 @@ namespace app {
 
 // Inputs for the reflex task.
 struct Input {
-    enum Kind : uint8_t { Link, Motor, Manual, Mode, Sleep, Invalid, OdourReady, Battery };
+    enum Kind : uint8_t { Motor, Manual, Sleep, Invalid };
     Kind kind;
-    bool flag;                 // Link: up; Mode: retained; OdourReady: ready
-    flybot::FallbackWhy why;   // Link down: wifi_lost or mqtt_lost
     flybot::Topic topic;       // Invalid
-    double volts;              // Battery (smoothed pack voltage)
+    uint64_t generation;
+    int64_t received, sensor_at;
     union {
         flybot::CmdMotor motor;
         flybot::CmdManual manual;
-        flybot::CmdMode mode;
         flybot::CmdSleep sleep;
     };
 };
@@ -75,10 +73,13 @@ extern flybot::SentLog g_sent, g_pings;   // guarded by g_lock
 
 // Console test hooks.
 extern volatile bool g_freeze;                  // stop feeding the watchdog (restart test)
-extern volatile int64_t g_override_until;      // motor test: drive these outputs until then
-extern volatile double g_override_l, g_override_r;
-extern volatile bool g_recalibrate;             // restart the odour warm-up and baseline
-extern volatile bool g_portal_request;          // open the setup portal
+void latch_stop();
+void request_calibration();
+void request_portal();
+bool portal_requested();
+void set_link(bool up, flybot::FallbackWhy why);
+void receive_mode(const flybot::CmdMode& msg, int64_t now, bool retained, bool subscription_pending);
+void receive_command(Input in);
 
 int64_t now_ms();
 const char* reset_reason();

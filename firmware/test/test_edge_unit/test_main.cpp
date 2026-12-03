@@ -7,6 +7,7 @@
 #include <cstring>
 
 #include "edge.h"
+#include "actuator_gate.h"
 #include "py_compat.h"
 #include "sensing.h"
 #include "streams.h"
@@ -30,11 +31,19 @@ struct Rig {
     Edge edge;
     int64_t t = 0;
     uint32_t motor_seq = 0;
+    int64_t next_echo = 0;
+    double static_distance = 140;
     Rig() : edge(cfg, rng_next, &rng) {}
     Rig(const EdgeConfig& c) : cfg(c), edge(cfg, rng_next, &rng) {}
     Wheels run_until(int64_t until) {
         Wheels w{0, 0};
-        for (; t <= until; t += 5) w = edge.update(t);
+        for (; t <= until; t += 5) {
+            if (t >= next_echo) {
+                edge.on_distance(static_distance, static_distance, t);
+                next_echo = t + 100;
+            }
+            w = edge.update(t);
+        }
         t -= 5;
         return w;
     }
@@ -52,6 +61,7 @@ struct Rig {
         edge.on_link(true, t);
         mode(Mode::Auto, true);
         t += 5;
+        edge.on_distance(static_distance, static_distance, t);
         edge.update(t);
     }
     int count_events(EventType type) {
@@ -194,7 +204,7 @@ void test_ttl_expiry_stops_the_motors() {
     g.motor(0.6, 0.6, 100);
     Wheels w = g.run_until(g.t + 90);
     TEST_ASSERT_TRUE(w.l > 0.0);
-    w = g.run_until(g.t + 250);  // expired: ramps down to 0 (6 per second)
+    w = g.run_until(g.t + 10);   // exact deadline
     TEST_ASSERT_EQUAL_DOUBLE(0.0, w.l);
 }
 
@@ -222,7 +232,8 @@ void test_sleep_and_its_timeout() {
 void test_obstacle_stop_blocks_forward_motion_only() {
     Rig g(fast_cfg());
     g.boot_to_cloud();
-    g.edge.on_distance(none, 10.0, g.t);  // filtered 10 cm < 12 cm
+    g.static_distance = 10;
+    g.edge.on_distance(10.0, 10.0, g.t);  // a valid close echo
     g.motor(0.5, 0.3);
     g.run_until(g.t + 200);
     // forward part removed, turning kept: (turn, -turn) with turn = 0.1 (Python: (0.1, -0.1))
@@ -301,6 +312,100 @@ void test_battery_cut_disables_the_motors() {
     TEST_ASSERT_EQUAL_INT(2, g.count_events(EventType::LowBattery));
 }
 
+void test_estop_latch_and_stale_reflex_snapshot_with_full_queue() {
+    ActuatorGate gate;
+    StreamTracker streams;
+    CmdMode early_stop{1, 100, Mode::Estop, "dash-3fa2c1"};
+    CmdMode early_release{2, 200, Mode::Auto, "dash-3fa2c1"};
+    TEST_ASSERT_TRUE(gate.receive_mode(early_stop, 100, true, streams, true));
+    TEST_ASSERT_FALSE(gate.receive_mode(early_release, 200, false, streams, true));
+    gate.set_link(true, FallbackWhy::MqttLost);
+    TEST_ASSERT_TRUE(gate.receive_mode(early_release, 201, false, streams));
+    TEST_ASSERT_TRUE(gate.finish_calibration(0));
+    const auto queued_generation = gate.generation;
+    uint64_t full_queue[64];
+    for (auto& generation : full_queue) generation = queued_generation;
+    TEST_ASSERT_TRUE(gate.permits(queued_generation));
+
+    CmdMode stop{20, 2000, Mode::Estop, "bot"};
+    TEST_ASSERT_TRUE(gate.receive_mode(stop, 200, false, streams));
+    TEST_ASSERT_FALSE(gate.permits(queued_generation));
+    TEST_ASSERT_FALSE(gate.permits(gate.generation));
+    gate.set_link(false, FallbackWhy::WifiLost);
+    gate.set_link(true, FallbackWhy::MqttLost);
+
+    CmdMode release{19, 2000, Mode::Auto, "bot"};
+    TEST_ASSERT_FALSE(gate.receive_mode(release, 250, true, streams));  // retained AUTO
+    TEST_ASSERT_FALSE(gate.receive_mode(release, 255, false, streams)); // late live AUTO
+    TEST_ASSERT_FALSE(gate.permits(gate.generation));
+    release.seq = 21;
+    TEST_ASSERT_TRUE(gate.receive_mode(release, 260, false, streams));
+    TEST_ASSERT_EQUAL_UINT64(2, gate.stop_revision);  // second stop then release before reflex ran
+    for (const auto generation : full_queue) TEST_ASSERT_FALSE(gate.permits(generation));
+    TEST_ASSERT_TRUE(gate.permits(gate.generation));
+    TEST_ASSERT_FALSE(gate.receive_mode(stop, 270, false, streams));  // old QoS redelivery
+    TEST_ASSERT_TRUE(gate.receive_mode(stop, 275, true, streams));    // retained E-STOP wins
+    TEST_ASSERT_FALSE(gate.permits(gate.generation));
+}
+
+void test_portal_calibration_and_serial_stop_gate() {
+    ActuatorGate gate;
+    TEST_ASSERT_FALSE(gate.permits(gate.generation));
+    TEST_ASSERT_TRUE(gate.finish_calibration(0));
+    const auto before_cal = gate.generation;
+    gate.start_calibration();
+    TEST_ASSERT_FALSE(gate.finish_calibration(0));  // concurrent obsolete calibration completion
+    TEST_ASSERT_FALSE(gate.permits(gate.generation));
+    TEST_ASSERT_TRUE(gate.finish_calibration(1));
+    TEST_ASSERT_FALSE(gate.permits(before_cal));
+    gate.select_mode(Mode::Estop);  // console stop uses this latch, with the same STBY lock
+    TEST_ASSERT_FALSE(gate.permits(gate.generation));
+    gate.select_mode(Mode::Manual);
+    const auto before_portal = gate.generation;
+    gate.enter_portal();
+    TEST_ASSERT_FALSE(gate.permits(before_portal));
+    TEST_ASSERT_FALSE(gate.permits(gate.generation));
+}
+
+void test_manual_deadline_and_delayed_queue_across_32bit_uptime() {
+    Rig g;
+    const int64_t base = INT64_C(4294967296) - 250;
+    g.t = base;
+    g.boot_to_cloud();
+    g.mode(Mode::Manual, false, "bot");
+    const auto arrived = g.t;
+    CmdManual m{0, 600, .8, .8, 1000, 2, "dash-3fa2c1"};
+    g.edge.on_manual(m, arrived + 100, arrived);
+    g.t += 100;
+    TEST_ASSERT_TRUE(g.run_until(arrived + 495).l > 0.0);
+    TEST_ASSERT_TRUE(g.edge.update(arrived + 499).l > 0.0);
+    TEST_ASSERT_EQUAL_DOUBLE(0.0, g.edge.update(arrived + 500).l);
+    TEST_ASSERT_EQUAL_DOUBLE(0.0, g.edge.update(arrived + 501).l);
+    m.seq = 1;
+    g.edge.on_manual(m, arrived + 501, arrived);
+    TEST_ASSERT_EQUAL_DOUBLE(0.0, g.edge.update(arrived + 510).l);
+}
+
+void test_invalid_stale_and_recovered_range_require_fresh_control() {
+    Rig g;
+    g.boot_to_cloud();
+    g.motor(.8, .8, 500);
+    TEST_ASSERT_TRUE(g.edge.update(g.t + 100).l > 0.0);
+    g.edge.on_distance(none, 140.0, g.t + 101);
+    TEST_ASSERT_EQUAL_DOUBLE(0.0, g.edge.update(g.t + 101).l);
+    g.edge.on_distance(140.0, 140.0, g.t + 105);
+    TEST_ASSERT_EQUAL_DOUBLE(0.0, g.edge.update(g.t + 106).l);
+    CmdMotor fresh{2, 10000, .8, .8, 500, 2};
+    g.edge.on_motor(fresh, g.t + 107);
+    TEST_ASSERT_TRUE(g.edge.update(g.t + 305).l > 0.0);  // 200 ms since last echo
+    TEST_ASSERT_EQUAL_DOUBLE(0.0, g.edge.update(g.t + 306).l);
+    g.edge.on_link(false, g.t + 307);
+    TEST_ASSERT_EQUAL_DOUBLE(0.0, g.edge.update(g.t + 320).l);  // fallback cannot go blind
+    g.edge.on_distance(130.0, 130.0, g.t + 325);
+    g.edge.update(g.t + 325);
+    TEST_ASSERT_TRUE(g.edge.update(g.t + 350).l > 0.0);         // local fallback may resume
+}
+
 // ---------------------------------------------------------------------------- sensing
 
 void test_odour_channel_baseline_and_scaling() {
@@ -353,6 +458,10 @@ int main() {
     RUN_TEST(test_an_object_appearing_is_not_looming);
     RUN_TEST(test_habituation_weakens_then_stops_the_response);
     RUN_TEST(test_battery_cut_disables_the_motors);
+    RUN_TEST(test_estop_latch_and_stale_reflex_snapshot_with_full_queue);
+    RUN_TEST(test_portal_calibration_and_serial_stop_gate);
+    RUN_TEST(test_manual_deadline_and_delayed_queue_across_32bit_uptime);
+    RUN_TEST(test_invalid_stale_and_recovered_range_require_fresh_control);
     RUN_TEST(test_odour_channel_baseline_and_scaling);
     RUN_TEST(test_distance_filter_rejects_a_single_bad_reading);
     RUN_TEST(test_config_has_every_simulator_field);

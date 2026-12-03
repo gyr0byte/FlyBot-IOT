@@ -103,6 +103,7 @@ class Simulation:
         self.values = {"ol": None, "or": None, "d": None, "lt": None, "bat": sc.battery.start_v}
         self.raw_d_cm: float | None = None
         self.sent_sensors: dict[int, tuple[int, float]] = {}   # seq -> (t_ms, wall)
+        self.recent_sensors: dict[int, int] = {}                # seq -> robot time, including answered sensors
         self.pings: dict[int, tuple[int, float]] = {}
         self.m = TrialMetrics()
         self.trail: deque = deque(maxlen=4000)
@@ -140,6 +141,9 @@ class Simulation:
         if kind == "sensor_processed":                 # local wake-up for the lockstep inbox, never MQTT
             return
         if kind == "link":
+            if item[1] != e.connected:
+                self.sent_sensors.clear()
+            self.recent_sensors.clear()
             e.on_link(item[1], t)
             if item[1] and not self.boot_event_sent:
                 self.boot_event_sent = True
@@ -149,19 +153,22 @@ class Simulation:
             e.on_invalid(item[1])
             return
         _, name, msg, retained = item
+        if retained and name != "cmd/mode":
+            return
         if name == "cmd/motor":
             self.last_motor_reply = msg["rs"]
             self.m.motor_cmds += 1
-            sent = self.sent_sensors.get(msg["rs"])
+            sent = self.sent_sensors.pop(msg["rs"], None)       # count the first answer only
             if sent is not None:
                 rt = (time.perf_counter() - sent[1]) * 1000 if self.lockstep else t - sent[0]
                 self.m.crtts.append((t, rt))
-                self.sent_sensors.pop(msg["rs"], None)   # count the first answer only
-            e.on_motor(msg, t)
+            e.on_motor(msg, t, current_context=self._current_sensor(msg["rs"], t))
         elif name == "cmd/manual":
-            e.on_manual(msg, t)
+            if self._current_sensor(msg["rs"], t):
+                e.on_manual(msg, t)
         elif name == "cmd/mode":
-            e.on_mode(msg, t, retained)
+            if e.connected:
+                e.on_mode(msg, t, retained)
         elif name == "cmd/sleep":
             before = e.streams.dropped
             e.on_sleep(msg, t)
@@ -173,6 +180,11 @@ class Simulation:
                 self.m.pongs += 1
                 rt = (time.perf_counter() - sent[1]) * 1000 if self.lockstep else t - msg["pu"]
                 self.m.rtts.append((t, rt))
+
+    def _current_sensor(self, seq: int, now: int) -> bool:
+        sent = self.recent_sensors.get(seq)
+        return (self.edge.connected and sent is not None and sent > self.edge.command_context_since
+                and 0 <= now - sent <= self.edge.cfg.watchdog_ms)
 
     # ------------------------------------------------------------------ user actions (live view)
 
@@ -210,8 +222,8 @@ class Simulation:
             raw = self.ultrasonic.read(self.world, self.robot)
             self.raw_d_cm = None if raw is None else raw * 100.0
             filt = self.dist_filter.feed(self.raw_d_cm, t)
-            self.values["d"] = None if filt is None else round(min(max(filt, 2.0), 400.0), 1)
             self.edge.on_distance(self.raw_d_cm, filt, t)
+            self.values["d"] = None if filt is None or raw is None else round(min(max(filt, 2.0), 400.0), 1)
 
         sensors_seq = None
         if t >= self.next_sensors:
@@ -271,9 +283,11 @@ class Simulation:
         if msg is None:
             return None
         self.sent_sensors[msg["seq"]] = (t, time.perf_counter())
-        if len(self.sent_sensors) > 400:
-            for k in list(self.sent_sensors)[:200]:
-                del self.sent_sensors[k]
+        self.recent_sensors[msg["seq"]] = t
+        if len(self.recent_sensors) > 64:
+            oldest = next(iter(self.recent_sensors))
+            del self.recent_sensors[oldest]
+            self.sent_sensors.pop(oldest, None)
         return msg["seq"]
 
     def _publish_status(self, t: int) -> None:

@@ -111,6 +111,35 @@ def test_missing_motor_replies_still_trigger_free_run_and_edge_fallback(run):
     assert sim.edge.state == FALLBACK
 
 
+def test_only_live_current_context_sensor_replies_drive_after_estop_and_reconnect(run):
+    sim, _ = run(lambda *_: None, 105)
+    old_rs = sim.last_sensors_seq
+    assert sim.edge.state == CLOUD
+    link = sim.link
+    link.emit("cmd/mode", sim.t_ms, m="estop", src="bot")
+    sim.step()
+    link.emit("cmd/mode", sim.t_ms, m="auto", src="bot")
+    sim.step()
+    link.emit("cmd/motor", sim.t_ms, l=0.7, r=0.7, ttl=300, rs=old_rs)
+    sim.step()
+    assert sim.edge.motor_cmd is None and sim.edge.out == (0.0, 0.0)
+    for _ in range(10):
+        sim.step()
+    current_rs = sim.last_sensors_seq
+    msg = link.outbox.build("cmd/motor", sim.t_ms, l=0.5, r=0.5, ttl=300, rs=current_rs)
+    link.send("cmd/motor", msg, retained=True)
+    sim.step()
+    assert sim.edge.motor_cmd is None
+    link.send("cmd/motor", msg)
+    sim.step()
+    assert sim.edge.motor_cmd.l == 0.5
+    link.inbox.put(("link", False))
+    link.inbox.put(("link", True))
+    link.emit("cmd/motor", sim.t_ms, l=0.7, r=0.7, ttl=300, rs=current_rs)
+    sim.step()
+    assert sim.edge.motor_cmd is None
+
+
 class TimedInbox(queue.Queue):
     """Virtual wall time. Delayed worker and MQTT responses run only while the runner waits."""
 

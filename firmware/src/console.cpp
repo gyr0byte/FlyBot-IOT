@@ -71,8 +71,7 @@ void help() {
         "  status             state, connection, reflex timing\n"
         "  s [seconds]        print the sensors twice a second (default 30 s; 's 0' stops)\n"
         "  raw                toggle raw MQ-3 volts and baselines in 's'\n"
-        "  m <l> <r> [ms]     drive the motors (-1..1) for ms (default 1000, max 5000); WHEELS OFF THE GROUND\n"
-        "  stop               stop a motor test\n"
+        "  stop               latch E-STOP (release through a live MQTT mode command)\n"
         "  buzz <name>        boot connected escape wifi low cutoff reward punish error portal\n"
         "  cal                restart the MQ-3 warm-up and baseline (clean air, robot still)\n"
         "  enc                encoder counts (if fitted)\n"
@@ -95,21 +94,9 @@ void command(char* line) {
         g_raw = !g_raw;
         Serial.printf("raw %s\n", g_raw ? "on" : "off");
     } else if (!strcmp(cmd, "m")) {
-        char* a = strtok(nullptr, " ");
-        char* b = strtok(nullptr, " ");
-        char* c = strtok(nullptr, " ");
-        if (!a || !b) { Serial.println("m <l> <r> [ms]"); return; }
-        double l = atof(a), r = atof(b);
-        long ms = c ? atol(c) : 1000;
-        l = l < -1 ? -1 : l > 1 ? 1 : l;
-        r = r < -1 ? -1 : r > 1 ? 1 : r;
-        ms = ms < 0 ? 0 : ms > 5000 ? 5000 : ms;
-        g_override_l = l;
-        g_override_r = r;
-        g_override_until = now_ms() + ms;
-        Serial.printf("motors %.2f %.2f for %ld ms\n", l, r, ms);
+        Serial.println("Direct motor drive is disabled");
     } else if (!strcmp(cmd, "stop")) {
-        g_override_until = 0;
+        latch_stop();
     } else if (!strcmp(cmd, "buzz")) {
         static const char* names[] = {"boot", "connected", "escape", "wifi", "low", "cutoff", "reward", "punish", "error", "portal"};
         static const Tune tunes[] = {Tune::Boot, Tune::Connected, Tune::Escape, Tune::WifiLost, Tune::LowBattery,
@@ -125,24 +112,27 @@ void command(char* line) {
         }
         Serial.println("buzz boot|connected|escape|wifi|low|cutoff|reward|punish|error|portal");
     } else if (!strcmp(cmd, "cal")) {
-        g_recalibrate = true;
+        request_calibration();
         Serial.printf("odour warm-up restarted (%ld s)\n", static_cast<long>(cfg::ODOUR_WARMUP_MS / 1000));
     } else if (!strcmp(cmd, "enc")) {
         long l, r;
         hw::encoder_counts(l, r);
         Serial.printf("encoders %s: left %ld right %ld\n", cfg::ENCODERS_ENABLED ? "on" : "off (config.h)", l, r);
     } else if (!strcmp(cmd, "portal")) {
-        g_portal_request = true;
+        request_portal();
     } else if (!strcmp(cmd, "forget")) {
+        latch_stop();
         settings_forget();
         announce_offline();
         delay(300);
         ESP.restart();
     } else if (!strcmp(cmd, "reboot")) {
+        latch_stop();
         announce_offline();
         delay(300);
         ESP.restart();
     } else if (!strcmp(cmd, "freeze")) {
+        latch_stop();
         g_freeze = true;
         Serial.println("watchdog no longer fed: expect a restart (reset reason: watchdog)");
     } else {

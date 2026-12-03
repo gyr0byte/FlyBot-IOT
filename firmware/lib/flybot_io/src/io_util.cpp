@@ -51,12 +51,30 @@ Opt<int64_t> SentLog::answered(uint32_t rs) {
     for (int j = n_ - 1; j >= 0; --j) {
         int i = (head_ + j) % kCap;
         if (seq_[i] == rs) {
-            if (used_[i]) return none;
+            if (used_[i] || t_[i] < 0) return none;
             used_[i] = true;
             return t_[i];
         }
     }
     return none;
+}
+
+Opt<int64_t> SentLog::lookup(uint32_t seq) const {
+    for (int j = n_ - 1; j >= 0; --j) {
+        int i = (head_ + j) % kCap;
+        if (seq_[i] == seq && t_[i] >= 0) return t_[i];
+    }
+    return none;
+}
+
+void SentLog::forget(uint32_t seq) {
+    for (int j = n_ - 1; j >= 0; --j) {
+        int i = (head_ + j) % kCap;
+        if (seq_[i] == seq) {
+            t_[i] = -1;
+            return;
+        }
+    }
 }
 
 // ---------------------------------------------------------------------------- Debouncer

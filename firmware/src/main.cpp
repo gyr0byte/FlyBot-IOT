@@ -12,8 +12,8 @@
 using namespace flybot::cfg;
 
 void setup() {
-    Serial.begin(115200);
     hw::begin();  // motors in standby first
+    Serial.begin(115200);
     Serial.printf("\nFlyBot firmware %s, robot %s, reset: %s\n", FIRMWARE_VERSION, ROBOT_ID, app::reset_reason());
 
     // Hardware watchdog: any subscribed task that stops for 5 s restarts the robot.

@@ -8,6 +8,7 @@
 
 #include <cstring>
 #include <ctime>
+#include <atomic>
 
 #include "app.h"
 #include "config.h"
@@ -29,7 +30,8 @@ char g_client_id[32];
 char g_lwt_topic[48];
 char g_lwt[96];
 char g_prefix[16];          // "flybot/01/"
-volatile bool g_mqtt_up = false;
+std::atomic<bool> g_mqtt_up{false};
+int g_mode_subscription = -1;  // owned by the MQTT event task
 bool g_mqtt_started = false;
 bool g_boot_event_sent = false;
 msg::SeqCounter g_seq;      // events, status, reward, ping (sensors has its own, in the sensor task)
@@ -79,14 +81,6 @@ void refresh_lwt() {
     g_mcfg.lwt_msg_len = static_cast<int>(n);
 }
 
-void post_link(bool up, FallbackWhy why) {
-    Input in{};
-    in.kind = Input::Link;
-    in.flag = up;
-    in.why = why;
-    post(in);
-}
-
 void handle_data(esp_mqtt_event_handle_t e) {
     if (e->current_data_offset != 0 || e->data_len != e->total_data_len) return;  // fragments: never this big
     size_t plen = strlen(g_prefix);
@@ -100,28 +94,28 @@ void handle_data(esp_mqtt_event_handle_t e) {
     if (!msg::in_topic_from_suffix(suffix, which)) return;
     int64_t now = now_ms();
     if (e->data_len == 0) return;  // an empty retained message clears a topic: not a command
+    if (e->retain && which != msg::In::CmdMode) return;
     Input in{};
+    in.received = now;
     msg::Parse p = msg::Parse::Invalid;
     switch (which) {
         case msg::In::CmdMotor:
             p = msg::parse_motor(e->data, e->data_len, in.motor);
-            if (p == msg::Parse::Ok) {
-                in.kind = Input::Motor;
-                portENTER_CRITICAL(&g_lock);
-                Opt<int64_t> sent = g_sent.answered(in.motor.rs);   // sensor -> command round trip
-                if (sent) g_crtt.add(now, static_cast<double>(now - *sent));
-                portEXIT_CRITICAL(&g_lock);
-            }
+            in.kind = Input::Motor;
             break;
         case msg::In::CmdManual:
             p = msg::parse_manual(e->data, e->data_len, in.manual);
             in.kind = Input::Manual;
             break;
-        case msg::In::CmdMode:
-            p = msg::parse_mode(e->data, e->data_len, in.mode);
-            in.kind = Input::Mode;
-            in.flag = e->retain;  // rule 10: retained = current state
+        case msg::In::CmdMode: {
+            CmdMode mode{};
+            p = msg::parse_mode(e->data, e->data_len, mode);
+            if (p == msg::Parse::Ok) {
+                receive_mode(mode, now, e->retain, g_mode_subscription > 0 && g_mqtt_up);
+                return;
+            }
             break;
+        }
         case msg::In::CmdSleep:
             p = msg::parse_sleep(e->data, e->data_len, in.sleep);
             in.kind = Input::Sleep;
@@ -146,10 +140,10 @@ void handle_data(esp_mqtt_event_handle_t e) {
         Input bad{};
         bad.kind = Input::Invalid;
         bad.topic = which == msg::In::CmdMotor ? Topic::CmdMotor : Topic::Other;
-        post(bad);
+        receive_command(bad);
         return;
     }
-    post(in);
+    receive_command(in);
 }
 
 void mqtt_event(void*, esp_event_base_t, int32_t id, void* data) {
@@ -161,24 +155,38 @@ void mqtt_event(void*, esp_event_base_t, int32_t id, void* data) {
             esp_mqtt_set_config(g_client, &g_mcfg);  // the new last will is used for this connection
             break;
         case MQTT_EVENT_CONNECTED:
+            g_mode_subscription = -1;
             for (int i = 0; i < static_cast<int>(msg::In::kCount); ++i) {
                 msg::In which = static_cast<msg::In>(i);
                 topic(t, sizeof t, msg::topic_suffix(which));
                 bool q1 = which == msg::In::CmdMode || which == msg::In::CmdSleep;
-                esp_mqtt_client_subscribe(g_client, t, q1 ? 1 : 0);
+                int id = esp_mqtt_client_subscribe(g_client, t, q1 ? 1 : 0);
+                if (which == msg::In::CmdMode) g_mode_subscription = id;
             }
             g_mqtt_up = true;
-            post_link(true, FallbackWhy::MqttLost);
             g_status_request = true;
             Serial.println("[mqtt] connected");
+            if (g_mode_subscription <= 0) Serial.println("[mqtt] mode subscription unavailable");
             break;
-        case MQTT_EVENT_DISCONNECTED:
-            if (g_mqtt_up) {
-                g_mqtt_up = false;
-                post_link(false, WiFi.status() == WL_CONNECTED ? FallbackWhy::MqttLost : FallbackWhy::WifiLost);
-                Serial.println("[mqtt] disconnected");
+        case MQTT_EVENT_SUBSCRIBED:
+            if (g_mode_subscription > 0 && e->msg_id == g_mode_subscription) {
+                g_mode_subscription = -1;
+                // One MQTT 3.1.1 topic per SUBSCRIBE. The mode topic requires QoS 1.
+                if (g_mqtt_up && e->data && e->data_len == 1 && e->data[0] == 1) {
+                    set_link(true, FallbackWhy::MqttLost);
+                    if (!g_mqtt_up) set_link(false, FallbackWhy::WifiLost);
+                } else {
+                    Serial.println("[mqtt] mode subscription rejected");
+                }
             }
             break;
+        case MQTT_EVENT_DISCONNECTED: {
+            g_mode_subscription = -1;
+            bool was_up = g_mqtt_up.exchange(false);
+            set_link(false, WiFi.status() == WL_CONNECTED ? FallbackWhy::MqttLost : FallbackWhy::WifiLost);
+            if (was_up) Serial.println("[mqtt] disconnected");
+            break;
+        }
         case MQTT_EVENT_DATA:
             handle_data(e);
             break;
@@ -286,13 +294,12 @@ void comms_task(void*) {
         esp_task_wdt_reset();
         int64_t now = now_ms();
 
-        if (g_portal_request && !portal::active()) {
+        if (portal_requested() && !portal::active()) {
             if (g_client) esp_mqtt_client_stop(g_client);
             portal::start();
         }
         if (portal::active()) {
             portENTER_CRITICAL(&g_lock);
-            g_shared.portal = true;
             g_shared.wifi_up = g_shared.mqtt_up = false;
             portEXIT_CRITICAL(&g_lock);
             portal::loop();
@@ -314,17 +321,14 @@ void comms_task(void*) {
                 }
             } else {
                 Serial.println("[wifi] lost");
-                if (g_mqtt_up) {  // tell the edge now, not when the keep-alive runs out
-                    g_mqtt_up = false;
-                    post_link(false, FallbackWhy::WifiLost);
-                }
+                if (g_mqtt_up.exchange(false)) set_link(false, FallbackWhy::WifiLost);
                 wifi_retry_at = now + wifi_backoff;
             }
         }
         if (!wifi_up) {
             if (!ever_connected && now - boot > WIFI_CONNECT_TIMEOUT_MS) {
                 Serial.println("[wifi] could not join: opening the setup portal");
-                g_portal_request = true;
+                request_portal();
                 continue;
             }
             if (ever_connected && now >= wifi_retry_at) {

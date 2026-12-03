@@ -83,10 +83,14 @@ public:
 
     // inputs
     void on_link(bool up, int64_t now, FallbackWhy why_lost = FallbackWhy::MqttLost);
-    void set_odour_ready(bool ready) { odour_ready_ = ready; }
+    void set_odour_ready(bool ready) {
+        if (!ready) auto_authorized_ = false;
+        odour_ready_ = ready;
+    }
     void on_mode(const CmdMode& msg, int64_t now, bool retained = false);
-    void on_motor(const CmdMotor& msg, int64_t now);
-    void on_manual(const CmdManual& msg, int64_t now);
+    void on_authorized_mode(Mode next, int64_t now);
+    void on_motor(const CmdMotor& msg, int64_t now, Opt<int64_t> received = none, bool current_context = true);
+    void on_manual(const CmdManual& msg, int64_t now, Opt<int64_t> received = none);
     void on_sleep(const CmdSleep& msg, int64_t now);
     void on_invalid(Topic topic);
     void on_distance(Opt<double> raw_cm, Opt<double> filtered_cm, int64_t now);
@@ -98,6 +102,10 @@ public:
     int pending_events() const { return ev_count_; }
     double hab_level(Opt<int64_t> now = none) const;
     bool in_fallback() const;
+    void invalidate_motion(int64_t now);
+    bool motion_allowed(int64_t now) const;
+    bool valid_range(int64_t now) const;
+    int64_t command_context_since() const { return context_since_; }
 
     State state = State::Boot;
     Mode mode = Mode::Auto;  // assumed until the retained cmd/mode arrives (section 5.1)
@@ -136,11 +144,14 @@ private:
     MotorMixer mixer_;
 
     bool connected_ = false;
-    Opt<int64_t> connected_at_, boot_t0_;
+    Opt<int64_t> connected_at_;
     bool odour_ready_ = false;
+    bool auto_authorized_ = false;
+    bool initial_auto_allowed_ = true;
+    int64_t context_since_ = -1;
 
     Opt<Command> motor_cmd_, manual_cmd_;
-    Opt<int64_t> last_valid_motor_, last_valid_manual_;
+    Opt<int64_t> last_valid_motor_;
     int64_t watchdog_ref_ = 0;
 
     int64_t good_count_ = 0;
@@ -169,6 +180,8 @@ private:
     int64_t last_turn_ms_ = -1000000000;
 
     Opt<double> dist_cm_;
+    Opt<int64_t> range_at_;
+    bool had_valid_range_ = false;
     bool obstacle_blocking_ = false;
 
     Wheels wander_;

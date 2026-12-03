@@ -84,8 +84,10 @@ class Edge:
 
         self.connected = False
         self.connected_at: int | None = None
-        self.boot_t0: int | None = None
         self.odour_ready = False
+        self.auto_authorized = False
+        self.initial_auto_allowed = True
+        self.command_context_since = -1
 
         self.streams = StreamTracker(cfg.stream_idle_forget_ms)
         self.mixer = MotorMixer(cfg)
@@ -94,7 +96,6 @@ class Edge:
         self.motor_cmd: Command | None = None
         self.manual_cmd: Command | None = None
         self.last_valid_motor: int | None = None
-        self.last_valid_manual: int | None = None
         self.watchdog_ref = 0          # watchdog counts from max(this, last valid command)
 
         self.good_count = 0            # section 5.1 (4): consecutive valid cmd/motor in fallback
@@ -119,6 +120,8 @@ class Edge:
         self.last_turn_ms = -10 ** 9
 
         self.dist_cm: float | None = None         # filtered distance
+        self.range_at: int | None = None
+        self.had_valid_range = False
         self.obstacle_blocking = False
 
         self.wander = (cfg.fallback_speed, cfg.fallback_speed)
@@ -153,6 +156,7 @@ class Edge:
     def _enter_fallback(self, why: str, now: int) -> None:
         if self.in_fallback():
             return
+        self.invalidate_motion(now)
         self._set_state(FALLBACK)
         self.fallback_since = now
         self.good_count = 0
@@ -173,16 +177,13 @@ class Edge:
 
     def _enter_mode_state(self, now: int) -> None:
         """Go to the state that belongs to the current mode (also used at the end of boot)."""
-        self.escape_return = None
+        self.invalidate_motion(now)
         if self.mode == MODE_ESTOP:
             self._leave_fallback(ESTOP, now)
             self._set_state(ESTOP)
         elif self.mode == MODE_MANUAL:
             self._leave_fallback(MANUAL, now)
             self._set_state(MANUAL)
-        elif not self.connected:
-            self._set_state(CLOUD)
-            self._enter_fallback("mqtt_lost", now)
         else:
             self._leave_fallback(CLOUD, now)
             self._set_state(CLOUD)
@@ -190,54 +191,92 @@ class Edge:
 
     # ------------------------------------------------------------------ inputs
 
+    def invalidate_motion(self, now: int) -> None:
+        self.command_context_since = now
+        self.motor_cmd = self.manual_cmd = None
+        self.last_valid_motor = self.last_good_ms = None
+        self.good_count = 0
+        self.watchdog_ref = now
+        if self.state == ESCAPE:
+            self._set_state(self.escape_return or CLOUD)
+            self.escape_end_ms = now
+        self.escape_return = self.escape_pending = self.prev_reading = None
+        self.loom_hits = 0
+        self.approach = []
+        self.out = self.mixer.apply(0.0, 0.0, now, True)
+
     def on_link(self, up: bool, now: int) -> None:
+        if self.connected == up:
+            return
+        self.invalidate_motion(now)
         self.connected = up
-        if up and self.connected_at is None:
-            self.connected_at = now
-        if not up and self.state == CLOUD:
+        self.connected_at = now if up else None
+        if not up and self.state == CLOUD and self.auto_authorized:
             self._enter_fallback("mqtt_lost", now)
 
     def set_odour_ready(self, ready: bool) -> None:
+        if not ready:
+            self.auto_authorized = False
         self.odour_ready = ready
 
     def on_mode(self, msg: dict, now: int, retained: bool = False) -> None:
+        if retained and self.mode == MODE_ESTOP and msg["m"] != MODE_ESTOP:
+            return
         key = ("cmd/mode", msg["src"])
         if retained:  # rule 10: retained = current state; (re)start the stream, never drop it
             self.streams.remember(key, msg["seq"], msg["up"], now)
         elif not self.streams.accept(key, msg["seq"], msg["up"], now):
             return
         new = msg["m"]
-        changed = new != self.mode
+        changed = new != self.mode or not self.mode_known
         self.mode = new
         self.mode_known = True
         if self.state == BOOT:
+            if new != MODE_AUTO:
+                self.initial_auto_allowed = False
             self.status_dirty = True
             return
         if changed:
+            self.auto_authorized = False
             self._enter_mode_state(now)
             self.status_dirty = True
 
-    def on_motor(self, msg: dict, now: int) -> None:
+    def on_motor(self, msg: dict, now: int, received: int | None = None, *, current_context: bool = True) -> None:
         if not self.streams.accept(("cmd/motor",), msg["seq"], msg["up"], now):
             return
-        self.last_valid_motor = now
-        self.motor_cmd = Command(msg["l"], msg["r"], now + msg["ttl"])
+        at = now if received is None else received
+        expires = at + min(msg["ttl"], self.cfg.watchdog_ms)
+        if (not current_context or not self.connected or self.mode != MODE_AUTO or not self.odour_ready
+                or not self._valid_range(now) or self.state in (BOOT, SLEEP)
+                or now >= expires or at < self.command_context_since):
+            self.good_count = 0
+            return
+        self.auto_authorized = True
+        self.last_valid_motor = at
+        self.motor_cmd = Command(msg["l"], msg["r"], expires)
         if self.in_fallback() and self.mode == MODE_AUTO:
             # Section 5.1 (4): 3 consecutive valid commands, each within the previous one's ttl.
-            if self.last_good_ms is not None and now - self.last_good_ms <= self.last_good_ttl:
+            if self.last_good_ms is not None and at - self.last_good_ms <= self.last_good_ttl:
                 self.good_count += 1
             else:
                 self.good_count = 1
-            self.last_good_ms, self.last_good_ttl = now, msg["ttl"]
+            self.last_good_ms, self.last_good_ttl = at, msg["ttl"]
             if self.good_count >= self.cfg.leave_fallback_good:
+                self.invalidate_motion(now)
                 self._leave_fallback(CLOUD, now)
-                self.watchdog_ref = now
+                self.motor_cmd = Command(msg["l"], msg["r"], expires)
+                self.last_valid_motor = at
 
-    def on_manual(self, msg: dict, now: int) -> None:
+    def on_manual(self, msg: dict, now: int, received: int | None = None) -> None:
         if not self.streams.accept(("cmd/manual", msg["src"]), msg["seq"], msg["up"], now):
             return
-        self.last_valid_manual = now
-        self.manual_cmd = Command(msg["l"], msg["r"], now + msg["ttl"])
+        at = now if received is None else received
+        expires = at + min(msg["ttl"], self.cfg.watchdog_ms)
+        if (not self.connected or self.mode != MODE_MANUAL or not self.odour_ready
+                or not self._valid_range(now) or self.state == BOOT or now >= expires
+                or at < self.command_context_since):
+            return
+        self.manual_cmd = Command(msg["l"], msg["r"], expires)
 
     def on_sleep(self, msg: dict, now: int) -> None:
         if not self.streams.accept(("cmd/sleep",), msg["seq"], msg["up"], now):
@@ -248,19 +287,29 @@ class Edge:
             self.last_sleep_true = now
             if self.state != SLEEP:
                 self._leave_fallback(SLEEP, now)
-                self.escape_return = None
+                self.invalidate_motion(now)
+                self.auto_authorized = False
                 self._set_state(SLEEP)
         elif self.state == SLEEP:
+            self.invalidate_motion(now)
             self._set_state(CLOUD)
-            self.watchdog_ref = now
 
     def on_invalid(self, topic: str) -> None:
         if topic == "cmd/motor":
             self.good_count = 0                        # section 5.1 (4): an invalid message resets
 
     def on_distance(self, raw_cm: float | None, filtered_cm: float | None, now: int) -> None:
-        self.dist_cm = filtered_cm
-        reflexes = self.state in (CLOUD, MANUAL, FALLBACK) and not self.battery_cut
+        if raw_cm is None or filtered_cm is None or not (2 <= raw_cm <= 400 and 2 <= filtered_cm <= 400):
+            self.range_at = self.dist_cm = None
+            return
+        if not self._valid_range(now):
+            self.invalidate_motion(now)
+        self.range_at = now
+        self.had_valid_range = True
+        self.dist_cm = min(raw_cm, filtered_cm)
+        reflexes = not self.battery_cut and self.odour_ready and (
+            (self.auto_authorized and self.state in (CLOUD, FALLBACK))
+            or (self.state == MANUAL and self._motion_allowed(now)))
         cfg = self.cfg
         if abs(self.out[0] - self.out[1]) > cfg.loom_max_turn:
             self.last_turn_ms = now
@@ -368,33 +417,49 @@ class Edge:
 
     # ------------------------------------------------------------------ main step
 
+    def _valid_range(self, now: int) -> bool:
+        return self.range_at is not None and now - self.range_at <= self.cfg.dist_valid_ms
+
+    def _motion_allowed(self, now: int) -> bool:
+        if not self.odour_ready or self.battery_cut or not self._valid_range(now):
+            return False
+        if self.state == CLOUD:
+            return self.motor_cmd is not None and now < self.motor_cmd.expires_ms
+        if self.state == MANUAL:
+            return self.manual_cmd is not None and now < self.manual_cmd.expires_ms
+        if self.state == FALLBACK:
+            return self.auto_authorized
+        return self.state == ESCAPE and now < self.escape_turn_until
+
     def update(self, now: int) -> tuple[float, float]:
         cfg = self.cfg
         dt = 0 if self.last_update is None else now - self.last_update
         self.last_update = now
         if self.in_fallback():
             self.stats["fallback_ms"] += dt
+        if not self._valid_range(now) and self.had_valid_range:
+            self.invalidate_motion(now)
+            self.had_valid_range = False
 
-        # Boot: wait for odour warm-up and the retained mode (or 2 s after connecting).
+        # Complete mode discovery over MQTT before authorizing initial automatic fallback.
         if self.state == BOOT:
-            if self.boot_t0 is None:
-                self.boot_t0 = now
-            mode_decided = self.mode_known or (
-                self.connected_at is not None and now - self.connected_at >= cfg.boot_mode_wait_ms)
-            timed_out = now - self.boot_t0 >= cfg.boot_link_timeout_ms
-            if self.odour_ready and (mode_decided or timed_out):
+            mode_decided = self.connected and (self.mode_known or (
+                self.connected_at is not None and now - self.connected_at >= cfg.boot_mode_wait_ms))
+            if self.odour_ready and (mode_decided or self.mode == MODE_ESTOP):
+                self.auto_authorized = self.mode == MODE_AUTO and self.initial_auto_allowed
                 self._enter_mode_state(now)
 
         if self.state == SLEEP and now - self.last_sleep_true > cfg.sleep_timeout_ms:
+            self.invalidate_motion(now)
             self._set_state(CLOUD)                    # brain gone while we slept
-            self.watchdog_ref = now
 
-        if self.state == CLOUD:
+        if self.state == CLOUD and self.auto_authorized and self._valid_range(now) and self.odour_ready:
             ref = max(self.watchdog_ref, self.last_valid_motor or 0)
             if now - ref > cfg.watchdog_ms:
                 self._enter_fallback("cmd_timeout", now)
 
         immediate = False
+        target = (0.0, 0.0)
         if self.state == ESCAPE:
             immediate = True
             if now < self.escape_reverse_until:
@@ -410,14 +475,17 @@ class Edge:
                 if ret == CLOUD:
                     self.watchdog_ref = max(self.watchdog_ref, now - cfg.watchdog_ms // 2)
                 target = (0.0, 0.0)
-        if self.state != ESCAPE:
+        allowed = self._motion_allowed(now)
+        if self.state != ESCAPE and allowed:
             target = self._target(now)
+            if self.dist_cm < cfg.obstacle_stop_cm and sum(self.out) > 0:
+                immediate = True
 
-        if self.state in (ESTOP, BOOT, SLEEP) or self.battery_cut:
+        if not allowed:
             target, immediate = (0.0, 0.0), True
         self.out = self.mixer.apply(target[0], target[1], now, immediate)
 
-        if self.escape_pending is not None and self.state == ESCAPE:
+        if self.escape_pending is not None and self.state == ESCAPE and allowed:
             ev = self.escape_pending
             self.escape_pending = None
             self._emit(e="escape", ttc=ev["ttc"], d=ev["d"], lat=round(float(now - ev["detected_ms"]), 1),
@@ -430,7 +498,7 @@ class Edge:
         if self.state == MANUAL:
             return self._obstacle_stop(self._live(self.manual_cmd, now))   # section 5.1 (2)
         if self.state == FALLBACK:
-            return self._wander(now)
+            return self._obstacle_stop(self._wander(now))
         return (0.0, 0.0)
 
     @staticmethod
