@@ -1,0 +1,15 @@
+{
+	admin unix//run/caddy/admin.sock
+	servers {
+		protocols h1 h2
+	}
+}
+
+{$FLYBOT_DASHBOARD_HOST} {
+	header {
+		Strict-Transport-Security "max-age=31536000"
+		X-Content-Type-Options "nosniff"
+	}
+	# Caddy streams text/event-stream responses immediately and sets forwarded headers.
+	reverse_proxy 127.0.0.1:3000
+}

@@ -16,7 +16,9 @@ Broker configuration, scripts and deployment files. No Docker: everything runs n
 Runtime state lives in `.local/mosquitto/` at the repo root (git-ignored): the hashed password file,
 the persistence database `data/mosquitto.db` and the log `log/mosquitto.log`.
 
-Later (Phase 11): TLS listeners (8883, 8884), `systemd/` unit files for the Azure VM, deployment notes.
+The [Azure Ubuntu deployment guide](azure/README.md) covers the native production broker,
+systemd services, Caddy HTTPS, filesystem layout, backup, rollback and the Task 012B gates.
+Production uses ESP32 TLS on 8883 and loopback MQTT on 1883. It uses no MQTT WebSocket listener.
 
 ## Development broker (Windows laptop)
 

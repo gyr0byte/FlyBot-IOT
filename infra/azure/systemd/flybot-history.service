@@ -1,0 +1,23 @@
+[Unit]
+Description=FlyBot read-only history API
+After=flybot-brain.service
+RequiresMountsFor=/var/lib/flybot/history
+
+[Service]
+User=flybot-history
+Group=flybot-history
+SupplementaryGroups=flybot-data
+WorkingDirectory=/opt/flybot/current/brain
+Environment=PYTHONPATH=/opt/flybot/current/contract
+ExecStart=/opt/flybot/current/.venv/bin/python -B -m flybot_brain.logger --db /var/lib/flybot/history/flybot.sqlite3 api --host 127.0.0.1 --port 8000
+Restart=on-failure
+RestartSec=5s
+UMask=0027
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectHome=true
+ProtectSystem=strict
+RestrictAddressFamilies=AF_UNIX AF_INET
+
+[Install]
+WantedBy=multi-user.target

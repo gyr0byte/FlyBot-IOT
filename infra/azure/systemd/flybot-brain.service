@@ -1,0 +1,29 @@
+[Unit]
+Description=FlyBot neural brain, SQLite logger and optional Telegram bot
+Wants=mosquitto.service
+After=mosquitto.service
+RequiresMountsFor=/var/lib/flybot/history /var/lib/flybot/snapshots
+
+[Service]
+User=flybot-brain
+Group=flybot-brain
+WorkingDirectory=/opt/flybot/current/brain
+LoadCredential=brain.env:/etc/flybot/brain.env
+Environment=FLYBOT_ENV_FILE=%d/brain.env
+Environment=FLYBOT_DB_PATH=/var/lib/flybot/history/flybot.sqlite3
+Environment=PYTHONPATH=/opt/flybot/current/brain:/opt/flybot/current/contract
+ExecStartPre=/opt/flybot/current/.venv/bin/python -B /opt/flybot/current/infra/azure/check-broker.py
+ExecStart=/opt/flybot/current/.venv/bin/python -B -m flybot_brain --config /opt/flybot/current/brain/config/production.yaml
+Restart=on-failure
+RestartSec=5s
+TimeoutStopSec=45s
+UMask=0027
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectHome=true
+ProtectSystem=strict
+ReadWritePaths=/var/lib/flybot/history /var/lib/flybot/snapshots
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+
+[Install]
+WantedBy=multi-user.target

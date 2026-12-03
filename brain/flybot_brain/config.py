@@ -214,9 +214,10 @@ class MqttSettings:
 
 def read_env(env_path: Path | None = None) -> dict[str, str]:
     """.env as a dict (KEY=VALUE lines; # comments). Process environment variables are not merged."""
-    path = env_path or REPO / ".env"
+    protected_path = os.environ.get("FLYBOT_ENV_FILE")
+    path = env_path if env_path is not None else Path(protected_path) if protected_path else REPO / ".env"
     if not path.exists():
-        raise FileNotFoundError(f"{path} not found: run infra/mosquitto/make_passwords.py first")
+        raise FileNotFoundError(f"FlyBot configuration file not found: {path}")
     env = {}
     for line in path.read_text(encoding="utf-8").splitlines():
         if "=" in line and not line.lstrip().startswith("#"):

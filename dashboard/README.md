@@ -33,7 +33,14 @@ repeat within agents. See
 
 ## Deployment
 
-For the planned systemd and Caddy setup, run a single Node process on a private or loopback port behind Caddy HTTPS. Set `DASHBOARD_ORIGIN` to the exact external HTTPS origin and use a protected server-side environment file. Proxy `/api/live` without response buffering or transformation and permit a long-lived response. Caddy recognizes `text/event-stream` and flushes it immediately. Keep the logger API private. The dashboard uses broker TCP, with `MQTT_USE_TLS=true` and `MQTT_TLS_PORT` available for a TLS broker hostname trusted by Node. It has no dependency on a public MQTT WebSocket listener. The existing listeners may serve other clients or diagnostics. Review dependencies before changing them. Rotate the dashboard MQTT password at rollout if the earlier browser-connected build was in use. [Next.js self-hosting](https://nextjs.org/docs/app/guides/self-hosting#streaming-and-suspense) · [Caddy streaming](https://caddyserver.com/docs/caddyfile/directives/reverse_proxy#streaming)
+The [Azure setup](../infra/azure/README.md) installs the production dashboard with protected
+systemd credentials and checks HTTPS, streaming and private history access.
+
+Run one Node process on loopback behind Caddy HTTPS with the exact external
+DASHBOARD_ORIGIN. Caddy flushes text/event-stream responses immediately. The dashboard
+uses authenticated loopback MQTT and proxies private FastAPI history through its
+authenticated routes. Rotate the previously browser-exposed dashboard MQTT password
+before production rollout. [Caddy streaming](https://caddyserver.com/docs/caddyfile/directives/reverse_proxy#streaming)
 
 ## Verification
 
