@@ -71,6 +71,8 @@ class Simulation:
         self.pending_reward: tuple[int, int] | None = None   # (r, publish at robot time)
         self.threat_next: dict[int, int] = {}          # threat index -> next launch (robot ms), while inside
         self.last_sensors_seq: int | None = None       # experiments wait until the brain has used it
+        self.last_sleep_reply: tuple[int, int] | None = None
+        self.last_motor_reply: int | None = None
         self.robot = Robot(sc.robot, Pose(sp.x, sp.y, math.radians(sp.heading_deg)), rngs[1])
         self.odour = [OdourSensor(sc.odour, +1, rngs[2]), OdourSensor(sc.odour, -1, rngs[3])]
         self.ultrasonic = Ultrasonic(sc.ultrasonic, rngs[4])
@@ -135,6 +137,8 @@ class Simulation:
     def handle(self, item) -> None:
         t, e = self.t_ms, self.edge
         kind = item[0]
+        if kind == "sensor_processed":                 # local wake-up for the lockstep inbox, never MQTT
+            return
         if kind == "link":
             e.on_link(item[1], t)
             if item[1] and not self.boot_event_sent:
@@ -146,6 +150,7 @@ class Simulation:
             return
         _, name, msg, retained = item
         if name == "cmd/motor":
+            self.last_motor_reply = msg["rs"]
             self.m.motor_cmds += 1
             sent = self.sent_sensors.get(msg["rs"])
             if sent is not None:
@@ -158,7 +163,10 @@ class Simulation:
         elif name == "cmd/mode":
             e.on_mode(msg, t, retained)
         elif name == "cmd/sleep":
+            before = e.streams.dropped
             e.on_sleep(msg, t)
+            if e.streams.dropped == before:
+                self.last_sleep_reply = (msg["seq"], msg["up"])
         elif name == "pong":
             sent = self.pings.pop(msg["ps"], None)
             if sent is not None:

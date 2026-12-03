@@ -58,7 +58,7 @@ Testing below refers to recorded repository evidence unless stated otherwise. No
 The final regression used three base seeds with 50 trials per scenario per seed for each controller. The neural controller underperformed the baseline in all three and averaged 1.79 collisions in the obstacle arena versus 1.39 for the baseline. The root README's 2.17 figure is from the earlier neural version. See the [regression](../brain/README.md#phase-5-regression-after-steps-57512).
 
 - Punishment reduced approaches to the trained cue with partial generalisation. The final regression's preference-index change did not meet statistical significance. The reward setup showed learned valence but no behavioural gain at the existing ceiling. See the [learning results](../brain/README.md#learning-phase-5-steps-5556).
-- [Habituation](../sim/README.md#looming-habituation-plan-step-58) showed attenuation, recovery and dishabituation in simulation. [Sleep](../brain/README.md#sleep-and-wake-phase-5-step-59) preserved synaptic depression and cue valence without a demonstrated post-rest behavioural effect. Lockstep timeouts affected the sleep rest phase and occurred in the navigation regression.
+- [Habituation](../sim/README.md#looming-habituation-plan-step-58) showed attenuation, recovery and dishabituation in simulation. The historical [sleep experiment](../brain/README.md#sleep-and-memory-experiment-e3) reported retained synaptic depression and cue valence with no clear behavioural benefit. The rest synchronization defect requires reevaluating those contrasts.
 - The [Brian2 comparison](../brain/README.md#brian2-check-phase-5-step-512) met the threshold in 35 of 36 group comparisons after aligning the refractory convention. The weak-odour right local-neuron rate remained outside tolerance. The comparison covers the input path through the mushroom body and excludes output and dopamine cells.
 
 ## Lockstep reliability (2026-12-02)
@@ -67,6 +67,37 @@ The final regression used three base seeds with 50 trials per scenario per seed 
 - A bounded live check used native loopback Mosquitto, the real neural brain link, and a 60 s diagnostic `sleep_learning` rest (sim seed 716, brain seed 1, dawn at 50 s, existing 2 s wait). Before the change, 300 motor replies matched, 3 waits timed out, and free run started once. Afterward, 300 replies matched and all 3 remaining waits cancelled when the edge entered sleep. Timeouts and free-run entries were both zero. This check did not rerun the 600 s research rest or its training and test trials.
 - Over the same broker, the `default` navigation batch used two 12 s trials with sim seeds 1 and 2, brain seed 1, and per-boot resets. Each controller ran the batch twice before and after the fix. All trials had zero lockstep timeouts and zero reported message loss. For each controller the result rows matched across all four runs, apart from wall-clock duration.
 - The sleep trace still showed an unpaced simulator reaching the existing 15 s sleep watchdog before the brain could process and deliver its 5 s sleep refresh. It also showed an inbound backlog. A zero timeout count therefore does not establish that every sleep tick was processed on time. The rare historical awake timeouts did not reproduce in the short navigation batch, so their cause remains unverified. The bounded evidence supports starting Phase 5.13 with awake lockstep comparisons under the existing protocol.
+
+## Accelerated sleep synchronization (2026-12-03)
+
+- **Cause.** With motor waits correctly disabled in sleep, the unpaced edge advanced 15 simulated seconds before the brain could process enough frames to deliver its 5 s refresh. A 60 s rest reproduced two watchdog wakes with zero motor timeouts. At loop return, the simulator had sent 1,300 frames and the brain had processed 611, reached 30.55 s of robot time and consolidated for 10.60 s. The worker queue peaked at 436. It eventually processed all frames after the loop, too late for the in-trial refreshes.
+- **Fix.** The sleep experiment uses the real brain MQTT worker in the simulator process. Lockstep waits for completion of the exact boot and sensor sequence, and for the corresponding MQTT sleep refresh or wake when emitted. The experiment rejects a missing frame or loss of synchronization. General lockstep with a separately launched brain paces sleep at 1×. The edge's watchdog can still wake it if refresh stops. The wire contract, firmware and sensor-uptime learning rules retain their existing behaviour.
+- **Native loopback evidence.** The `sleep_learning` rest used simulator seed 716, neural seed 1 and a synthetic weight deviation to exercise consolidation. The rest starts after 5 s of boot. The diagnostic shortened the first rest to 60 s and kept dawn 10 s from the end. The second used the full 600 s scenario rest.
+
+| Rest | Wall time | Frames processed / sent at return | Peak brain queue | Edge asleep | Brain consolidated at return | Watchdog / light wakes | Motor timeouts |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 60 s, original | 3.71 s | 611 / 1,300 | 436 | 44.915 s | 10.600 s | 2 / 0 | 0 |
+| 60 s, synchronized | 14.92 s | 1,300 / 1,300 | 1 | 37.000 s | 37.000 s | 0 / 1 | 0 |
+| 600 s, synchronized | 99.96 s | 12,100 / 12,100 | 1 | 577.000 s | 577.000 s | 0 / 1 | 0 |
+
+The full rest ended at 605 s of simulator uptime, with the brain's final frame at 604.95 s.
+The edge slept from 20.005 s until light woke it at 597.005 s. The worker queue peaked at one
+outside sleep and zero during the sleep samples. Both synchronized runs had zero sequence
+gaps, drops and synchronization failures. A fresh brain replayed the exact input frames
+and produced the same integration steps and bit-identical stable and raw weights.
+The full rest ran at about 6× wall-clock speed.
+
+Disconnecting only the brain at 22 s preserved the simulator's MQTT connection. The edge
+woke 15.005 simulated seconds after the last refresh, then entered motor fallback after
+three awake timeouts. There was one sleep synchronization failure. Native MQTT checks
+also passed five existing broker tests, four 12 s awake trials (rule-based and neural,
+seeds 1 and 2, 960/960 motor replies and zero loss or timeouts), and a 45 s smoke through
+the sleep experiment tool. Focused simulator and brain suites passed 269 and 243 tests,
+respectively, including their contract regressions.
+
+The 600 s verification covered rest and dawn. Reevaluate the historical E3 retained-weight
+and valence contrasts and the post-test PI, approach counts and behavioural interpretation.
+The full historical and formal FlyWire comparisons were outside this verification.
 
 ## Discrepancies, risks and remaining dependencies
 

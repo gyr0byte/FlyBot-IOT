@@ -20,6 +20,7 @@ from .config import REPO, Scenario, check_training_starts, load_scenario, phase_
 from flybot_contract import Contract
 from .runner import BATCH_WAIT_MS, run_lockstep, run_realtime, trial_done
 from .sim import Simulation
+from .sleep_sync import SensorProgress
 
 log = logging.getLogger("flybot_sim.batch")
 
@@ -82,7 +83,7 @@ def run_experiment(sc: Scenario, controller: str, out: Path, link_factory: Calla
                    on_phase_end: Callable[[str, list[dict]], None] | None = None,
                    wait_ms: int = BATCH_WAIT_MS,
                    catch_up: Callable[[Simulation], None] | None = None, *,
-                   simulation_factory=Simulation, audit=None) -> list[dict]:
+                   simulation_factory=Simulation, audit=None, sleep_progress: SensorProgress | None = None) -> list[dict]:
     """Run a scenario's experiment phases in lockstep, one animal (the brain keeps what it learns:
     run the brain WITHOUT --reset-on-reboot). Seeds continue across phases (scenario seed + trial)."""
     if sc.experiment is None:
@@ -111,12 +112,12 @@ def run_experiment(sc: Scenario, controller: str, out: Path, link_factory: Calla
                                              hold_after_reward_s=sc.experiment.hold_after_reward_s,
                                              ambient=ph.ambient, odour=ph.odour,
                                              dawn=(ph.duration_s - ph.dawn_s, ph.dawn_ambient) if ph.dawn_s else None)
-                    lockstep = run_lockstep(sim, trial_done(duration), wait_ms=wait_ms)
+                    lockstep = run_lockstep(sim, trial_done(duration), wait_ms=wait_ms, sleep_progress=sleep_progress)
                     timeouts = lockstep.timeouts
                     if audit is not None:
                         audit(sim, lockstep)
                     if catch_up is not None:
-                        catch_up(sim)       # while the robot slept, lockstep did not wait: let the brain catch up
+                        catch_up(sim)       # legacy monitor for separately launched brains
                 finally:
                     link.stop()
                 r, sp = sim.results(), sim.start

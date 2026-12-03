@@ -13,9 +13,9 @@ post-test measures memory, not hunger. These time constants were fixed in advanc
 and the outcome largely follows from them: this demonstrates the mechanism in the closed loop, it is
 not a discovery.
 
-Each animal is a fresh brain (--no-persistence, seed k + 1, no reset on reboot), runs both
-conditions in turn with the same seeds (paired), and odd animals get the mirrored arena.
-Results: .local/experiments/sleep/ (records.csv per animal x condition x phase, report.md).
+Each condition starts a fresh brain (no persistence, seed k + 1, no reset on reboot).
+Conditions use matched seeds, and odd animals get the mirrored arena.
+Results: .local/experiments/sleep-synchronized/ (records.csv per animal x condition x phase, report.md).
 """
 from __future__ import annotations
 
@@ -25,20 +25,26 @@ import csv
 import logging
 import statistics
 import sys
+from threading import Event
 import time
 from pathlib import Path
 
 import yaml
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-sys.path.insert(0, str(Path(__file__).resolve().parent))
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "brain"))
+
+from flybot_brain.config import MqttSettings, load_config  # noqa: E402
+from flybot_brain.core import Brain  # noqa: E402
+from flybot_brain.link import BrainLink  # noqa: E402
 
 from flybot_contract import Contract  # noqa: E402
 from flybot_sim.__main__ import open_link  # noqa: E402
 from flybot_sim.batch import run_experiment  # noqa: E402
 from flybot_sim.config import REPO, load_scenario, mirror_scenario  # noqa: E402
 from flybot_sim.learning import sign_test, summarize_phase, weight_means  # noqa: E402
-from learning_experiment import Monitor, start_brain, stop_brain  # noqa: E402
+from flybot_sim.runner import BATCH_WAIT_MS, wait_processed  # noqa: E402
+from flybot_sim.sleep_sync import SensorProgress  # noqa: E402
 
 log = logging.getLogger("sleep")
 CONDITIONS = {"sleep": 0.0, "awake": 0.8}         # light level during the rest phase
@@ -46,25 +52,6 @@ FORGET_TAU_S = 300.0
 CONSOLIDATE_TAU_S = 60.0
 COLUMNS = ["condition", "animal", "mirrored", "phase", "n", "lit", "dark", "timeout", "pi", "pref_lt", "pref_odr",
            "w_ap", "w_av", "slept", "lockstep_timeouts"]
-
-
-class SleepMonitor(Monitor):
-    """Also notes whether the brain reported sleep (brain/state slp) since the last reset."""
-
-    def __init__(self, contract):
-        super().__init__(contract)
-        self.slept = False
-
-    def _on_message(self, client, userdata, m):
-        super()._on_message(client, userdata, m)
-        with self.lock:
-            if self.state and self.state.get("slp"):
-                self.slept = True
-
-    def take_slept(self) -> bool:
-        with self.lock:
-            s, self.slept = self.slept, False
-            return s
 
 
 def brain_config(out: Path) -> Path:
@@ -83,7 +70,7 @@ def brain_config(out: Path) -> Path:
     return p
 
 
-def run_animal(base, condition: str, k: int, out: Path, monitor: SleepMonitor, config: Path) -> list[dict]:
+def run_animal(base, condition: str, k: int, out: Path, config: Path) -> list[dict]:
     sc = copy.deepcopy(base)
     sc.seed = base.seed + 1000 * k
     mirrored = k % 2 == 1
@@ -95,29 +82,58 @@ def run_animal(base, condition: str, k: int, out: Path, monitor: SleepMonitor, c
     sc.name = f"{base.name}-{condition}-a{k:02d}"
     folder = out / condition
     folder.mkdir(parents=True, exist_ok=True)
-    monitor.reset()
-    monitor.take_slept()
-    brain = start_brain(k + 1, folder / f"brain-a{k:02d}.log", monitor, str(config))
+    cfg = load_config(config)
+    cfg.controller, cfg.seed = "neural", k + 1
+    cfg.experiment.reset_on_reboot = False
+    brain = Brain(cfg, Contract())
+    worker = BrainLink(MqttSettings.from_env(), brain.contract, brain)
+    subscribed = Event()
+
+    def on_subscribe(client, userdata, mid, reasons, properties):
+        if all(not reason.is_failure for reason in reasons):
+            subscribed.set()
+
+    worker.client.on_subscribe = on_subscribe
+    progress = SensorProgress()
+    worker.on_sensor_processed = progress.processed
+    brain_log = logging.FileHandler(folder / f"brain-a{k:02d}.log", mode="w", encoding="utf-8")
+    brain_log.setFormatter(logging.Formatter("%(asctime)s %(name)s %(message)s"))
+    logger = logging.getLogger("flybot_brain")
+    logger.addHandler(brain_log)
+    phase_start = 0
     records = []
 
+    def audit(sim, stats):
+        seq = sim.last_sensors_seq
+        if (stats.sleep_sync_failures or stats.sleep_paced_ms or stats.timeouts or seq is None
+                or not wait_processed(sim, progress, seq, BATCH_WAIT_MS)):
+            raise RuntimeError(f"{condition} agent {k}: incomplete lockstep processing ({vars(stats)})")
+        log.info("%s agent %d trial lockstep: %s", condition, k, vars(stats))
+
     def on_phase_end(phase: str, rows: list[dict]) -> None:
-        time.sleep(0.3)
-        pref, weights = monitor.snapshot()
+        nonlocal phase_start
+        pref, weights = brain.ctrl.pref(), brain.ctrl.weights_summary()
+        slept = progress.sleep_frames > phase_start
+        phase_start = progress.sleep_frames
         w_ap, w_av = weight_means(weights)
         s = summarize_phase(rows)
         records.append({"condition": condition, "animal": k, "mirrored": mirrored, "phase": phase, "n": s.n,
                         "lit": s.lit, "dark": s.dark, "timeout": s.timeout,
                         "pi": None if s.pi is None else round(s.pi, 3), "pref_lt": pref.get("lt"),
-                        "pref_odr": pref.get("odr"), "w_ap": w_ap, "w_av": w_av, "slept": monitor.take_slept(),
+                        "pref_odr": pref.get("odr"), "w_ap": w_ap, "w_av": w_av, "slept": slept,
                         "lockstep_timeouts": sum(int(r["lockstep_timeouts"] or 0) for r in rows)})
         log.info("  %s %-5s lit %d dark %d timeout %d  pref.lt %s  w ap %s  slept %s", condition, phase, s.lit,
                  s.dark, s.timeout, pref.get("lt"), w_ap, records[-1]["slept"])
 
     try:
+        if not worker.start() or not subscribed.wait(5):
+            raise RuntimeError("sleep experiment brain did not subscribe to MQTT")
         run_experiment(sc, "neural", folder / f"trials-a{k:02d}.csv", open_link, on_phase_end,
-                       catch_up=monitor.wait_caught_up)
+                       audit=audit, sleep_progress=progress)
     finally:
-        stop_brain(brain)
+        worker.stop()
+        logger.removeHandler(brain_log)
+        brain_log.close()
     return records
 
 
@@ -172,7 +188,7 @@ def main() -> int:
     ap.add_argument("--animals", type=int, default=10)
     ap.add_argument("--first-animal", type=int, default=0)
     ap.add_argument("--scenario", default="sleep_learning")
-    ap.add_argument("--out", default=str(REPO / ".local" / "experiments" / "sleep"))
+    ap.add_argument("--out", default=str(REPO / ".local" / "experiments" / "sleep-synchronized"))
     ap.add_argument("--report-only", action="store_true")
     args = ap.parse_args()
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(message)s", datefmt="%H:%M:%S")
@@ -183,30 +199,29 @@ def main() -> int:
     rec_path = out / "records.csv"
     records = list(csv.DictReader(rec_path.open(encoding="utf-8"))) if rec_path.exists() else []
     if not args.report_only:
+        marker = out / "sleep-sync-v1"
+        if rec_path.exists() and not marker.exists():
+            ap.error("choose a new --out directory for synchronized runs; use --report-only for older records")
+        marker.touch(exist_ok=True)
         base = load_scenario(args.scenario)
         config = brain_config(out)
         done = {(r["condition"], int(r["animal"])) for r in records}
-        monitor = SleepMonitor(Contract())
-        monitor.start()
         new = not rec_path.exists()
-        try:
-            with rec_path.open("a", newline="", encoding="utf-8") as f:
-                w = csv.DictWriter(f, fieldnames=COLUMNS)
-                if new:
-                    w.writeheader()
-                for k in range(args.first_animal, args.first_animal + args.animals):
-                    for condition in CONDITIONS:                 # interleaved
-                        if (condition, k) in done:
-                            continue
-                        t0 = time.perf_counter()
-                        rows = run_animal(base, condition, k, out, monitor, config)
-                        for r in rows:
-                            w.writerow({c: ("" if r[c] is None else r[c]) for c in COLUMNS})
-                        f.flush()
-                        records += [{c: ("" if r[c] is None else str(r[c])) for c in COLUMNS} for r in rows]
-                        log.info("%s animal %d done in %.0f s", condition, k, time.perf_counter() - t0)
-        finally:
-            monitor.stop()
+        with rec_path.open("a", newline="", encoding="utf-8") as f:
+            w = csv.DictWriter(f, fieldnames=COLUMNS)
+            if new:
+                w.writeheader()
+            for k in range(args.first_animal, args.first_animal + args.animals):
+                for condition in CONDITIONS:                 # interleaved
+                    if (condition, k) in done:
+                        continue
+                    t0 = time.perf_counter()
+                    rows = run_animal(base, condition, k, out, config)
+                    for r in rows:
+                        w.writerow({c: ("" if r[c] is None else r[c]) for c in COLUMNS})
+                    f.flush()
+                    records += [{c: ("" if r[c] is None else str(r[c])) for c in COLUMNS} for r in rows]
+                    log.info("%s animal %d done in %.0f s", condition, k, time.perf_counter() - t0)
     text = report(records)
     (out / "report.md").write_text(text, encoding="utf-8")
     print(text)

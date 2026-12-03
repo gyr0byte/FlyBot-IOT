@@ -41,6 +41,7 @@ class BrainLink:
         self.worker: threading.Thread | None = None
         self.invalid_in = 0
         self.taps: list = []                # e.g. the logger: tap(name, payload, retained) for every message
+        self.on_sensor_processed = None     # optional in-process simulator instrumentation
         self.tap_errors = 0
         self._tap_error_logged = 0.0
         self.lwt = offline_status(contract, brain.up, "brain/status")
@@ -130,7 +131,12 @@ class BrainLink:
         self.brain.backlog = self.inbox.qsize()
         try:
             name, msg, retained = self.inbox.get(timeout=timeout)
-            self._publish(self.brain.handle(name, msg, retained))
+            observer = self.on_sensor_processed if name == "sensors" else None
+            ticks_before = self.brain.counters["ticks"] if observer is not None else None
+            outs = self.brain.handle(name, msg, retained)
+            self._publish(outs)
+            if observer is not None and self.brain.counters["ticks"] != ticks_before:
+                observer(msg, outs, self.brain.asleep)
         except queue.Empty:
             pass
         except Exception:                       # never let one bad message kill the brain

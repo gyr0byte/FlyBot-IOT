@@ -167,3 +167,28 @@ def test_light_does_not_wake_a_user_requested_sleep_and_user_wake_stays_awake_in
 def test_auto_sleep_off_never_sleeps():
     r = Robot(brain(auto=False)).run(60, 0.0)
     assert not r.b.asleep and r.sleeps() == []
+
+
+def test_user_sleep_consolidates_exact_sensor_duration_even_with_different_wall_time():
+    fast, delayed = brain(), brain()
+    for b in (fast, delayed):
+        b.ctrl.net.p_raw[:50] -= .3
+    clocks = [fast.wall(), delayed.wall()]
+    fast.wall, delayed.wall = lambda: clocks[0], lambda: clocks[1]
+    first, second = Robot(fast).run(2, .8), Robot(delayed).run(2, .8)
+    sleep = {"v": 2, "seq": 0, "up": 1, "s": True, "src": D}
+    fast.handle("brain/sleep", sleep)
+    delayed.handle("brain/sleep", sleep)
+    original = fast.clock.ms
+    for _ in range(40):
+        clocks[0] += .01
+        clocks[1] += 2.0
+        first.run(.05, .8)
+        second.run(.05, .8)
+        replay = {"v": 2, "seq": second.seq - 1, "up": second.up - 50, "bid": BID,
+                  "ol": .1, "or": .1, "d": 150., "lt": .8, "bat": 7.9}
+        assert delayed.handle("sensors", replay) == []
+    assert fast.clock.ms - original == delayed.clock.ms - original == 2000
+    assert delayed.counters["dropped"] == 40
+    assert np.array_equal(fast.ctrl.net.p_stable, delayed.ctrl.net.p_stable)
+    assert np.allclose(fast.ctrl.net.p_stable[:50], .3 * (1 - np.exp(-2 / 60)))

@@ -614,13 +614,13 @@ Snapshots save both parts; older snapshots without the stable part still load (s
   so the animals stay awake in training and tests.
 - 10 animals, both conditions per animal with the same seeds, mirrored arena for odd animals.
 - Forgetting was on (τ 5 min) and consolidation τ was 60 s, both fixed in advance; hunger was held
-  at 0. **The outcome largely follows from these time constants: this demonstrates the mechanism in
-  the closed loop. It is not a discovery.**
-- **Method fixes before the run:** the first attempt failed because, while the robot slept, lockstep
-  did not wait for the brain and the brain fell hundreds of messages behind, so it was still
-  "asleep" during the post-test. Now the tool waits after every trial until the brain has processed
-  its last sensors message, E3 publishes `brain/weights` every 2 s (not 250 ms), and the brain
-  reports a backlog in `brain/status.lag` (contract revision 9).
+  at 0. The time constants make this a test of the designed consolidation mechanism.
+- **Historical execution:** the first attempt left the brain hundreds of frames behind, sometimes
+  still asleep during the post-test. The run below added a post-trial catch-up wait, published
+  `brain/weights` every 2 s instead of every 250 ms, and reported backlog in `brain/status.lag`.
+  All ten dark rests still recorded three motor lockstep timeouts each, and the edge could wake
+  on its 15 s watchdog before a delayed sleep refresh arrived. One training trial recorded two
+  more timeouts.
 
 | Condition | Phase | Lit / dark / timeout per animal | PI | Valence, lit cue | w KC→ap | Brain slept |
 |---|---|---|---|---|---|---|
@@ -640,16 +640,18 @@ Paired per animal, sleep minus awake (exact sign test):
 | post-test PI | +0.05 | 4 / 3 / 3 | 1.0 |
 | post-test lit approaches | −0.3 | 4 / 3 / 3 | 1.0 |
 
-**Reading it:**
-- **Consolidation works** in the weights and the learned valence, in every animal. After the awake
-  rest the learned depression was almost entirely forgotten (w 0.992, valence near 0). After sleep
-  most of it remained (w 0.952, valence −0.30).
-- **It did not change behaviour.** Neither group avoided the lit source in the post-test. With
-  forgetting on during training, training reached only valence −0.55 (5.6: −0.86), and the retained
-  −0.30 leaves the drive positive (1 + 2 × (−0.30) = 0.4): the robot still approaches, more slowly.
-- Every sleep-condition rest had exactly 3 lockstep timeouts. While the brain caught up, the sleeping
-  robot went 15 s without a repeated `cmd/sleep` and woke itself (the contract's safety timeout).
-  This happened inside the unmeasured rest phase. One training trial had 2 timeouts (host load).
+The historical tables are retained as observations from the original runs. The sleep–awake
+contrasts in retained depression and cue valence, and the post-test PI, approach counts and
+behavioural interpretation all need reevaluation. End-of-trial catch-up could complete some
+late consolidation after the edge had already changed state. The separate two-part synapse
+checks still support the learning rule.
+
+The current E3 runner waits for the brain worker to finish each sleep sensor frame, takes
+phase measurements after the last frame is processed and writes new results under
+`.local/experiments/sleep-synchronized/`. The brain still measures time from sensor uptime.
+A loopback diagnostic reproduced all consolidation steps and final weights by replaying the
+same sensor frames in order. That diagnostic used the 600 s rest phase on its own. See the
+[synchronization results](../docs/progress.md#accelerated-sleep-synchronization-2026-12-03).
 
 ## Lesions and explanations (Phase 5, step 5.10)
 

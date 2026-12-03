@@ -57,12 +57,17 @@ together with the real brain. It also answers pings.
 In lockstep the simulator publishes `sensors` with `seq = n`, waits for the `cmd/motor` with
 `rs = n`, then simulates the next 50 ms at once. With the test driver that is about
 **20× real time**: 8 one-minute trials take about 21 s.
-- **When it doesn't wait:** in `manual`, `estop` or asleep it doesn't wait. Otherwise it waits at
-  most 100 ms in interactive runs and 2 s in `batch` and experiment runs (revision 7). A timeout
-  lets the robot carry on with its previous command, so a host stall would change a batch result.
-  Batch CSVs record `lockstep_timeouts` per trial; a trial with 0 timeouts can be reproduced exactly
-  (same scenario, brain `--seed` and trial order). The neural brain with the neural controller
-  runs at about 12× real time.
+- **Motor waits:** manual, e-stop and sleep cancel the motor-response wait. The awake wait is
+  bounded at 100 ms in interactive runs and 2 s in batch and experiment runs. A timeout lets the
+  robot carry on with its previous command, so a host stall can change the result. Batch CSVs
+  record motor timeouts per trial. The neural brain has run awake at about 12× real time.
+- **Sleep synchronization:** `tools/sleep_experiment.py` runs the real brain MQTT worker in the
+  simulator process and waits for the worker to finish each sleep sensor frame for the current
+  robot boot. Sleep refresh, wake and the first wake motor reply still go through MQTT. Loss of
+  exact progress invalidates that experiment trial. When using a separately launched brain, or
+  after losing local progress, lockstep runs at wall-clock speed while asleep. The edge can
+  still wake on its existing 15 s watchdog when refresh stops. Sleep synchronization has its
+  own counters in the experiment log.
 - **Free run:** after 3 timeouts in a row it runs freely, still listening 2 ms per step, so the
   watchdog and fallback work without a brain, and a brain that comes back is picked up at once.
 
