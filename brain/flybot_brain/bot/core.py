@@ -18,8 +18,16 @@ QOS = {"cmd/mode": 1, "reward": 1, "brain/sleep": 1}
 RETAIN = {"cmd/mode"}
 
 HELP = ("FlyBot commands:\n/status – state, hunger, fear, battery, uptime\n/good, /bad – reward or punish\n"
-        "/sleep, /wake – ask the brain to sleep or wake\n/stop – emergency stop\n/resume – clear an e-stop sent from here\n"
+        "/sleep, /wake – ask the brain to sleep or wake\n/stop – request emergency stop\n/resume – where to clear an e-stop\n"
         "/learned – what it has learned")
+CONTROL = frozenset({"/good", "/bad", "/sleep", "/wake", "/stop", "/resume"})
+HEARTBEAT_MAX_S = 25
+STATE_MAX_S = 3
+
+
+def command(text: str) -> str:
+    words = text.split()
+    return words[0].split("@")[0].lower() if words else ""
 
 
 @dataclass
@@ -60,7 +68,10 @@ class Bot:
         self.brain_status: dict | None = None
         self.brain_state: dict | None = None
         self.mode: str | None = None
-        self.mode_src: str | None = None         # who set the retained cmd/mode: "bot" or "dash-xxxxxx"
+        self.mode_src: str | None = None
+        self.mode_valid = True
+        self.connected = False
+        self.received: dict[str, float] = {}
         self.robot_online: bool | None = None
         self.brain_online: bool | None = None
         self.lagging = False
@@ -81,18 +92,52 @@ class Bot:
     def _alert(self, text: str) -> list[Reply]:
         return [Reply(c, text) for c in sorted(self.cfg.allowed_chats)]
 
+    def disconnected(self) -> None:
+        self.connected = False
+        self.received.clear()
+        self.status = self.brain_status = self.brain_state = None
+        self.mode = self.mode_src = None
+        self.mode_valid = True
+        self.robot_online = self.brain_online = None
+        self.lagging = False
+
+    def fresh(self, name: str, max_age: float = HEARTBEAT_MAX_S) -> bool:
+        stamp = self.received.get(name)
+        return self.connected and stamp is not None and self.clock() - stamp <= max_age
+
+    def brain_command_refusal(self) -> str | None:
+        if not (self.fresh("brain/status") and self.brain_online and self.fresh("status") and self.robot_online):
+            return "Robot or brain telemetry is unavailable or stale. No command submitted."
+        return None
+
+    def stop_refusal(self) -> str | None:
+        if self.mode == "estop":
+            return ("🛑 A dashboard e-stop is recorded. Clear it from the dashboard."
+                    if self.mode_src != "bot" else "🛑 A Telegram e-stop is already recorded. Check the dashboard.")
+        if (not self.fresh("status") or not self.robot_online or not self.mode_valid
+                or self.status["m"] == "estop"
+                or (self.mode is not None and self.mode != self.status["m"])):
+            return "Robot mode or ownership is unconfirmed. Use the dashboard or the local stop."
+        return None
+
     # ------------------------------------------------------------------ MQTT in
 
     def on_mqtt(self, name: str, msg: dict, retained: bool = False) -> list[Reply]:
         out: list[Reply] = []
+        if not retained and name in ("status", "brain/status", "brain/state"):
+            self.received[name] = self.clock()
         if name == "status":
             self.status = msg
+            if retained and msg["st"] != "offline":
+                return out                         # a saved online snapshot is no heartbeat
             online = msg["st"] != "offline"
             if self.robot_online is not None and online != self.robot_online:
                 out += self._alert("🟢 Robot is back online." if online else "🔴 Robot went offline.")
             self.robot_online = online
         elif name == "brain/status":
             self.brain_status = msg
+            if retained and msg["st"] == "online":
+                return out
             online = msg["st"] == "online"
             if self.brain_online is not None and online != self.brain_online:
                 out += self._alert("🧠 Brain is back online." if online else "⚠️ Brain went offline.")
@@ -107,6 +152,7 @@ class Bot:
                     out += self._alert("✅ Brain has caught up.")
         elif name == "cmd/mode":
             self.mode, self.mode_src = msg["m"], msg.get("src")
+            self.mode_valid = True
         elif name == "brain/state":
             self.brain_state = msg
             out += self._check_learned(msg.get("pref") or {})
@@ -149,55 +195,49 @@ class Bot:
     def on_text(self, chat_id: int, text: str) -> tuple[list[Reply], list[Publish]]:
         if chat_id not in self.cfg.allowed_chats:
             return [], []                                   # ignore strangers silently
-        cmd = text.strip().split()[0].split("@")[0].lower() if text.strip() else ""
+        cmd = command(text)
         if cmd in ("/start", "/help"):
             return [Reply(chat_id, HELP)], []
         if cmd == "/status":
             return [Reply(chat_id, self.status_text())], []
         if cmd == "/learned":
             return [Reply(chat_id, self.learned_text())], []
+        if cmd == "/resume":
+            return [Reply(chat_id, "⛔ Verify the stop and resume from the dashboard. Telegram cannot safely clear it.")], []
+        if cmd in CONTROL and not self.connected:
+            return [Reply(chat_id, "MQTT is unavailable. No command submitted.")], []
+        if cmd == "/stop":
+            refusal = self.stop_refusal()
+            if refusal:
+                return [Reply(chat_id, refusal)], []
+            return [], [self._publish("cmd/mode", m="estop")]
+        if cmd in CONTROL and (refusal := self.brain_command_refusal()):
+            return [Reply(chat_id, refusal)], []
         if cmd in ("/good", "/bad"):
             r = 1 if cmd == "/good" else -1
-            return [Reply(chat_id, "👍 Reward sent." if r > 0 else "👎 Punishment sent.")], [self._publish("reward", r=r)]
+            return [], [self._publish("reward", r=r)]
         if cmd in ("/sleep", "/wake"):
-            s = cmd == "/sleep"
-            return [Reply(chat_id, "😴 Asked the brain to sleep." if s else "☀️ Asked the brain to wake.")], \
-                [self._publish("brain/sleep", s=s)]
-        if cmd == "/stop":
-            if self.mode == "estop" and self.mode_src != "bot":
-                # Already stopped from a dashboard. Re-sending would make the e-stop look like ours and
-                # let /resume clear it, so leave it as it is: it stays stopped either way.
-                return [Reply(chat_id, "🛑 Already emergency-stopped from the dashboard; it must be cleared there.")], []
-            self.mode, self.mode_src = "estop", "bot"       # ours from now on (the retained echo confirms it)
-            return [Reply(chat_id, "🛑 Emergency stop sent. /resume to drive again.")], [self._publish("cmd/mode", m="estop")]
-        if cmd == "/resume":
-            return self._resume(chat_id)
+            return [], [self._publish("brain/sleep", s=cmd == "/sleep")]
         return [Reply(chat_id, "Unknown command.\n" + HELP)], []
 
-    def _resume(self, chat_id: int) -> tuple[list[Reply], list[Publish]]:
-        """Clear an e-stop only if the bot set it; one set from a dashboard must be cleared there."""
-        if self.mode != "estop":
-            now = f" (mode is {self.mode})" if self.mode else ""
-            return [Reply(chat_id, f"Nothing to resume: the robot is not emergency-stopped{now}.")], []
-        if self.mode_src != "bot":
-            return [Reply(chat_id, "⛔ This e-stop was set from the dashboard; it must be cleared there.")], []
-        self.mode, self.mode_src = "auto", "bot"
-        return [Reply(chat_id, "▶️ E-stop cleared: back to autonomous mode.")], [self._publish("cmd/mode", m="auto")]
-
     def status_text(self) -> str:
+        if not self.connected:
+            return "MQTT unavailable. Robot and brain state are unknown."
         st, bs, s = self.status or {}, self.brain_status or {}, self.brain_state or {}
         lines = []
-        if not st or st.get("st") == "offline":
-            lines.append("Robot: offline")
-        else:
+        if self.fresh("status") and self.robot_online:
             up = st.get("up", 0) / 1000
-            lines.append(f"Robot: {st.get('st')} · mode {self.mode or st.get('m', '?')} · battery {st.get('bat', '?')} V · "
+            lines.append(f"Robot: {st.get('st')} · reported mode {st.get('m', '?')} · battery {st.get('bat', '?')} V · "
                          f"Wi-Fi {st.get('rssi', '?')} dBm · up {int(up // 3600)}h{int(up % 3600 // 60):02d}m")
-        if bs.get("st") == "online":
+            if not self.mode_valid or (self.mode and self.mode != st.get("m")):
+                lines.append("Mode or ownership unconfirmed. Check the dashboard.")
+        else:
+            lines.append("Robot: offline" if self.robot_online is False else "Robot: status unavailable or stale")
+        if self.fresh("brain/status") and self.brain_online:
             lines.append(f"Brain: {bs.get('ctrl')} · sensors {bs.get('sens')} · lag {bs.get('lag', 0)}")
         else:
-            lines.append("Brain: offline")
-        if s:
+            lines.append("Brain: offline" if self.brain_online is False else "Brain: status unavailable or stale")
+        if self.brain_online and self.fresh("brain/status") and self.fresh("brain/state", STATE_MAX_S) and s:
             lines.append(f"Decision: {s.get('dec')} ({', '.join(s.get('why') or []) or '–'})")
             lines.append(f"Hunger {s.get('hun', 0):.2f} · fear {s.get('fear', 0):.2f} · habituation {s.get('hab', 0):.2f}"
                          + (" · asleep" if s.get("slp") else ""))
@@ -206,10 +246,13 @@ class Bot:
         return "\n".join(lines)
 
     def learned_text(self) -> str:
+        if not (self.brain_online and self.fresh("brain/status") and self.fresh("brain/state", STATE_MAX_S)):
+            return "Current learned preferences are unavailable."
         pref = (self.brain_state or {}).get("pref") or {}
         if not pref:
             return "Nothing learned yet (or the brain is not running the neural controller)."
         def word(v):
             return "good" if v >= 0.5 else "bad" if v <= -0.5 else "slightly good" if v > 0.15 else \
                 "slightly bad" if v < -0.15 else "neutral"
-        return "Learned preferences:\n" + "\n".join(f"{CUES.get(k, k)}: {word(v)} ({v:+.2f})" for k, v in pref.items())
+        return "Learned preferences:\n" + "\n".join(
+            f"{CUES.get(k, k)}: {word(v)} ({v:+.2f})" for k, v in pref.items() if v is not None)

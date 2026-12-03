@@ -165,47 +165,118 @@ Open **History → Trial history** for descriptive filtered totals and limited t
 
 ## Telegram bot (Phase 10)
 
-A module of the brain program (`flybot_brain/bot/`) on its **own** MQTT connection as user `bot`
-(contract section 4: it reads `status`, `events`, `cmd/mode`, `brain/status`, `brain/state`; it may
-publish `cmd/mode`, `reward` and `brain/sleep` only). It starts with the brain when
-`TELEGRAM_BOT_TOKEN` and `TELEGRAM_ALLOWED_CHAT_ID` are set in `.env` (the `.env.example`
-placeholder does not count); `--no-bot` switches it off; `python -m flybot_brain.bot` runs it alone.
+The bot uses the dedicated MQTT role described in the [revision 10 contract](../docs/message-contract.md#4-mqtt-users-and-access-control).
+MQTT 5 gives the bot positive or negative acknowledgements for its QoS 1 publications.
+Only the mode request is retained. A broker acknowledgement confirms receipt by Mosquitto.
+Use fresh robot or brain telemetry to check execution.
 
-**Commands** (only from allowed chats; others are ignored and logged):
+| Command | Result |
+| --- | --- |
+| /start, /help | Show the command list |
+| /status | Report robot mode, battery, Wi-Fi and uptime, plus brain status, decision and state when fresh |
+| /learned | Show fresh learned cue preferences |
+| /good, /bad | Send reward or punishment to the brain |
+| /sleep, /wake | Ask the brain to sleep or wake |
+| /stop | Request a retained e-stop when fresh edge telemetry and the observed mode allow it |
+| /resume | Direct the operator to the dashboard to inspect the stop and deliberately resume |
 
-| Command | Does |
-|---|---|
-| `/status` | robot state, mode, battery, Wi-Fi, uptime; brain controller, sensor health, lag; decision and why; hunger, fear, habituation; lesions |
-| `/good`, `/bad` | `reward` +1 / −1 (`src: bot`) |
-| `/sleep`, `/wake` | `brain/sleep` (the brain decides and tells the robot) |
-| `/stop` | `cmd/mode` `estop` (retained); if a dashboard already e-stopped the robot, nothing is sent |
-| `/resume` | `cmd/mode` `auto` (retained), **only if the current e-stop was set by the bot**; an e-stop from a dashboard must be cleared in the dashboard (the bot replies so) |
-| `/learned` | the learned preferences (`brain/state.pref`) in words |
-| `/help` | the list |
+Commands require a direct, allowlisted private chat. Group chats authorize every member if
+checked by chat ID alone, so group IDs and group messages are rejected. Forwarded or
+via-bot messages do not authorize commands. Keep the token and chat IDs in the ignored
+root .env and keep MQTT credentials for the bot separate from the dashboard and brain.
 
-**Alerts** (to every allowed chat, once per event): robot offline / back online (from the retained
-status and its last will; not on the first message after start), brain offline / online, low battery
-(warning and cut-off), looming escape (at most one per 60 s, then "+N more"; habituated detections
-with `resp` 0 are not alerts), fallback entered / left, brain falling behind (`brain/status.lag`
-above 40) and caught up, and "Learned: the light = bad (−0.55)" when a preference passes ±0.5
-(re-armed when it falls back below 0.25).
+Robot and brain heartbeats expire after 25 seconds and detailed brain state after 3 seconds.
+A retained online snapshot does not refresh a heartbeat. The bot clears cached state on
+disconnect, and waits for fresh telemetry before sending controls. It refuses /stop if the
+edge reports an unconfirmed mode or a dashboard e-stop is already recorded. Revision 10
+has a shared last-writer-wins mode topic. A dashboard write can race a Telegram /stop
+before either client observes the other. Telegram never writes a mode that enables
+movement, including when the retained state credits the bot. Telegram is supplementary
+control and monitoring. Use the local stop for physical safety.
 
-The logic (`bot/core.py`) has no I/O; `bot/telegram.py` holds the real client (Telegram Bot API over
-HTTPS, long polling, standard library only; the token is never logged) and a fake one used by the
-tests; `bot/runner.py` wires them to MQTT.
+Control messages must be newer than the poller's start, its recovery from a polling error
+and its current MQTT subscription, and at most 15 seconds old. Send again after the next
+second if you have just started or recovered a connection. One poller advances its update
+offset before handling a command and ignores repeated or older IDs. A crash can lose a
+command or its reply. Telegram, MQTT and the edge do not share an end-to-end transaction.
+Publication waits up to 3 seconds for PUBACK, and each reconnect discards the old client
+and its pending QoS 1 traffic. A command already received by the broker may still have
+taken effect if the acknowledgement was lost. Check current state before sending again.
 
-### Setting it up (once)
+Alerts cover robot and brain connectivity, battery, fallback, escape, lag and learned
+preferences. The bot cools down repeated alert categories, caps the queue at 64 messages,
+expires queued messages after 45 seconds, backs off HTTP failures and honours Telegram's
+retry delay on HTTP 429. A failed send may be retried up to three times, so replies can
+be lost or duplicated after an ambiguous network error. MQTT, polling and sending
+run independently of the brain's sensor worker.
 
-1. In Telegram, open **@BotFather**, send `/newbot`, choose a name and a username ending in `bot`.
-   BotFather replies with a token like `123456789:AAH...`.
-2. Open a chat with your new bot and send it any message (bots cannot write to you first).
-3. Find your chat ID: open `https://api.telegram.org/bot<token>/getUpdates` in a browser and read
-   `"chat":{"id": ...}` (or message **@userinfobot**).
-4. In the repository's `.env` (never committed) set
-   `TELEGRAM_BOT_TOKEN=<token>` and `TELEGRAM_ALLOWED_CHAT_ID=<your id>` (several IDs: comma-separated,
-   e.g. for a demo phone).
-5. Start the brain (`python -m flybot_brain`); it logs "telegram bot running for 1 chat(s)". Send
-   `/status`.
+### Set up a private chat on Windows
+
+1. In Telegram, open the official [BotFather](https://t.me/BotFather). Send /newbot, choose a display
+   name and a unique username ending in bot, then copy the token into TELEGRAM_BOT_TOKEN in
+   the ignored D:\Python\FlyBot\.env. Keep it out of shell commands, browser addresses and chat.
+2. Stop any embedded or standalone poller for this token. Open your new bot in a private chat.
+   In a standalone PowerShell, run the helper below. It checks for a webhook and asks you to
+   send a one-time marker in the chat. Paste the printed numeric ID into TELEGRAM_ALLOWED_CHAT_ID
+   in .env. Use comma-separated positive IDs only if you intend to authorize multiple people.
+   If Telegram returns a conflict, stop the other poller or retire the existing webhook with
+   its owner before continuing. Telegram provides no read-only API to list every poller.
+
+PowerShell setup, per terminal:
+
+    Set-Location 'D:\Python\FlyBot'
+    $telegramTemp = 'D:\Python\FlyBot\.tmp\telegram-live'
+    New-Item -ItemType Directory -Force -Path $telegramTemp | Out-Null
+    $env:TEMP = $telegramTemp
+    $env:TMP = $telegramTemp
+    $env:MQTT_HOST = '127.0.0.1'
+
+Run the chat ID helper once:
+
+    .\brain\.venv\Scripts\python.exe -B -m flybot_brain.bot --chat-id
+
+With physical hardware disconnected, use three standalone terminals after the setup above.
+Start the loopback broker first, then the brain with its embedded bot, then the live simulator.
+
+    .\infra\start-broker.cmd local
+
+    .\brain\.venv\Scripts\python.exe -B -m flybot_brain --controller neural --no-logger --no-persistence
+
+    Set-Location 'D:\Python\FlyBot\sim'
+    .\.venv\Scripts\python.exe -B -m flybot_sim live
+
+For a standalone bot, add `--no-bot` to the brain command and run the following from the
+repository root in a fourth terminal.
+
+    .\brain\.venv\Scripts\python.exe -B -m flybot_brain.bot
+
+For manual mode acceptance, start the [local dashboard](../dashboard/README.md#local-setup).
+On Azure, the default is one systemd-managed brain process with its embedded bot and its
+dedicated MQTT identity. A separate bot service is an optional deployment mode using `--no-bot` on
+the brain and the same ignored configuration, with file access restricted to service
+accounts. Run exactly one poller per token. The service needs outbound HTTPS to the
+official Telegram Bot API and local broker access. A public webhook endpoint is unnecessary.
+
+### Manual acceptance on the simulator
+
+1. Send /start and /help, then /status and /learned. Wait for current robot and brain
+   heartbeats before sending controls. Check that an unlisted private chat gets no reply.
+2. Send /good and /bad. Check both broker acknowledgements and the brain terminal's
+   reward/punishment entries. A naive controller may have no eligible learning trace.
+3. Send /sleep and observe sleep in the simulator, then /wake and observe the return to running.
+4. Send /stop and verify the simulated edge is in e-stop. Send /resume and verify the edge
+   remains stopped. Use the dashboard's Auto control to resume after checking the simulator.
+   Repeat the protection check for a dashboard-owned e-stop.
+5. Use the standalone bot arrangement for the offline check. With the broker and simulator
+   running, press Ctrl+C in the brain terminal and check for the controlled brain-offline
+   alert. Ask /status to confirm. Stop the broker and confirm that /status reports MQTT
+   unavailable. Stop the remaining processes with Ctrl+C.
+
+The automated local acceptance uses FakeTelegram over native Mosquitto with the real
+brain and simulator. To repeat the isolated broker test, set FLYBOT_TEST_MOSQUITTO to the
+native executable and run tests/test_bot_mqtt.py from the brain directory with pytest's
+temporary path on D:. Real Telegram acceptance requires a configured BotFather token and
+authorized private chat.
 
 ## Failure containment (logger and bot)
 
@@ -219,9 +290,9 @@ Nothing that goes wrong in the logger or the bot can stop the brain's control lo
 | A message cannot be stored (bug, unexpected field) | Skipped and counted (`errors`); the writer carries on |
 | SQLite error on write or commit (disk full, locked, I/O error) | The open batch is dropped and counted, the connection closed and reopened with backoff (1 s, doubling, up to 60 s); messages queue up meanwhile |
 | Logger cannot open its database at start-up | Logged; the brain runs without the logger |
-| Telegram unreachable or refusing (`getUpdates`) | Logged; the poller backs off (1 s, doubling, up to 60 s) and retries |
-| `sendMessage` fails | Retried up to 3 times with backoff, then that reply is dropped and logged |
-| An exception in the bot logic, or a failing MQTT publish | Logged; the user gets "Sorry, that failed" and the bot carries on |
+| Telegram unreachable or refusing (`getUpdates`) | The poller logs a sanitized error, backs off from 1 s up to 60 s and retries. An API retry delay takes precedence |
+| `sendMessage` fails | Up to three attempts within the message lifetime, with capped queueing and sanitized diagnostics |
+| Bot logic or MQTT publication fails | The command gets a failure or unconfirmed reply. The MQTT worker discards any failed connection and its outgoing traffic |
 | Bot cannot start (missing `MQTT_BOT_*`, etc.) | Logged; the brain runs without the bot |
 
 `tests/test_resilience.py` injects each of these failures (and all of them at once) and checks that

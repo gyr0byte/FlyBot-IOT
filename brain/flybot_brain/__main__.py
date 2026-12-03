@@ -1,4 +1,4 @@
-"""FlyBot brain program. From the brain folder:
+r"""FlyBot brain program. From the brain folder:
 
     .venv\\Scripts\\python -m flybot_brain                     (config/brain.yaml)
     .venv\\Scripts\\python -m flybot_brain --reset-on-reboot   (independent batch trials)
@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import argparse
 import logging
+import signal
 import sys
 import threading
 from pathlib import Path
@@ -98,6 +99,8 @@ def main(argv=None) -> int:
     logging.basicConfig(level=logging.DEBUG if args.verbose else logging.INFO,
                         format="%(asctime)s %(name)s %(message)s", datefmt="%H:%M:%S")
 
+    stop = threading.Event()
+    signal.signal(signal.SIGTERM, lambda *_: stop.set())
     brain, link = build(args)
     cfg = brain.cfg
     logger = start_logger(cfg, link)
@@ -111,18 +114,17 @@ def main(argv=None) -> int:
         log.info("effective neural circuit %s (%s)", brain.ctrl.circuit.name, brain.ctrl.circuit.path)
     if not link.start():
         log.warning("broker not reachable yet; will keep retrying (is it running?)")
-    stop = threading.Event()
     try:
         while not stop.wait(1.0):
             pass
     except KeyboardInterrupt:
         pass
     finally:
+        if bot is not None:
+            bot.stop()
         if cfg.persistence.save_on_exit and brain.save("latest"):
             log.info("saved snapshot 'latest'")
         link.stop()
-        if bot is not None:
-            bot.stop()
         if logger is not None:
             logger.stop()
             log.info("logger: %d messages written", logger.written)

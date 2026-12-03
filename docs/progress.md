@@ -36,7 +36,7 @@ Testing below refers to recorded repository evidence unless stated otherwise. No
 | 7 · Robot integration | Pending physical bring-up and calibration. The [checklist](hardware-bringup.md) is the verification route for laptop MQTT, safety and initial trials. |
 | 8 · Logger and API | SQLite, reliability counters, retention, CSV export and FastAPI endpoints implemented. The offline trial importer validates simulator CSVs and Phase 5.13C artifacts, including returned ZIPs verified by the transfer kit. |
 | 9 · Dashboard | Login, live views, charts, controls and history implemented. Historical typecheck, build and 45/45 integrated checks with headless Chromium are recorded in the [overnight summary](overnight-summary.md). The browser smoke covered about one minute of live operation. |
-| 10 · Telegram | Commands and alerts implemented. Mocked Telegram tests and a local real-broker MQTT check are documented. BotFather credentials and live command/alert checks remain pending. |
+| 10 · Telegram | Private-chat controls and alerts verified with FakeTelegram, the neural brain, the simulator and native Mosquitto. Real Telegram acceptance is pending. See the [setup and manual checks](../brain/README.md#telegram-bot-phase-10). |
 | 11 · Azure | Pending. Firmware TLS support and dashboard SSE compatibility with a Caddy reverse proxy are documented. VM provisioning, systemd units, production broker listeners, certs, firewall and deployed checks have no tracked implementation or verification evidence. |
 | 12 · Evaluation | Simulator experiment tooling, offline neural analysis and trial ingestion exist. Live trial recording, evaluation notebooks and physical trials remain pending. |
 | 13 · Hardening and demo | Local test and bring-up preparation exists. Full soak, failure drills, demo rehearsal and backup evidence remain pending. |
@@ -98,6 +98,12 @@ respectively, including their contract regressions.
 The 600 s verification covered rest and dawn. Reevaluate the historical E3 retained-weight
 and valence contrasts and the post-test PI, approach counts and behavioural interpretation.
 The full historical and formal FlyWire comparisons were outside this verification.
+
+## Telegram readiness (2026-12-03)
+
+- The bot previously replied before checking MQTT results, could process pending control messages after startup and took ownership of e-stop from its local cache. It now requires a direct allowlisted private chat, checks command age and update order, waits for MQTT 5 PUBACK and discards pending publications on transport loss. Cached state expires and is cleared on disconnect. The outgoing queue is bounded and HTTP retries respect Telegram rate limits.
+- The shared retained mode topic has no atomic ownership check. The bot refuses a dashboard-owned or unconfirmed stop and delegates every resume to the dashboard, including after a bot-originated stop. Broker acknowledgement and actual execution are checked separately.
+- Native local acceptance observed both reward signs, simulator sleep and wake, a Telegram-originated stop, dashboard ownership protection, an ACL rejection, broker recovery and an offline alert. The neural worker continued processing during Telegram failures. No physical robot or real Telegram endpoint was used. The local configuration still requires a live token before the manual acceptance checklist can run.
 
 ## Discrepancies, risks and remaining dependencies
 

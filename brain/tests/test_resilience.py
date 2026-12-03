@@ -205,19 +205,8 @@ def test_brain_program_runs_on_when_the_logger_cannot_open_its_database(tmp_path
 
 # ----------------------------------------------------------------------------- the Telegram bot
 
-class FakeMqtt:
-    def __init__(self):
-        self.published = []
-
-    def username_pw_set(self, *a): pass
-    def reconnect_delay_set(self, **k): pass
-    def connect_async(self, *a, **k): pass
-    def loop_start(self): pass
-    def loop_stop(self): pass
-    def disconnect(self): pass
-
-    def publish(self, topic, payload, qos=0, retain=False):
-        self.published.append((topic, payload, qos, retain))
+def offline_mqtt():
+    raise OSError("broker unavailable")
 
 
 class DownTelegram(FakeTelegram):
@@ -244,7 +233,7 @@ class DownTelegram(FakeTelegram):
 
 def runner(tg, **kw):
     return BotRunner(MqttSettings("127.0.0.1", 1883, "bot", "x"), C, Bot(C, BotConfig(frozenset({ME}))), tg,
-                     client=FakeMqtt(), backoff_s=(0.01, 0.05), **kw)
+                     client_factory=offline_mqtt, backoff_s=(0.01, 0.05), **kw)
 
 
 def test_http_telegram_reports_a_failed_poll_so_the_runner_can_back_off(monkeypatch):
@@ -264,14 +253,13 @@ def test_telegram_outage_backs_off_retries_and_recovers_while_the_brain_runs():
     try:
         feed(10)                                                        # brain busy while Telegram is down
         assert wait_for(lambda: tg.polls > 4)                          # polled again after backing off
-        tg.say(ME, "/stop")
+        tg.say(ME, "/help")
         assert wait_for(lambda: tg.sent)                                # reply arrived after 2 failed sends
         feed(10)
     finally:
         r.stop()
     assert r.errors >= 6 and all(t.is_alive() is False or t.daemon for t in r.threads)
-    assert "Emergency stop" in tg.sent[0][1]
-    assert C.decode("cmd/mode", r.client.published[0][1])["m"] == "estop"
+    assert "/stop" in tg.sent[0][1]
     assert len(motors(sent)) == 20
 
 
@@ -306,20 +294,8 @@ def test_bugs_in_the_bot_logic_are_contained(monkeypatch):
                                 retain=False)
     r._on_message(None, None, msg)                                      # MQTT thread survives
     r.handle_update(ME, "/status")                                      # command fails: the user is told
-    reply = r.outq.get_nowait()
+    _, reply = r.outq.get_nowait()
     assert "failed" in reply.text and r.errors == 2
-
-
-def test_a_publish_failure_in_a_command_is_contained():
-    tg = FakeTelegram()
-    r = runner(tg)
-
-    def refuse(*a, **k):
-        raise OSError("socket closed")
-
-    r.client.publish = refuse
-    r.handle_update(ME, "/good")
-    assert "failed" in r.outq.get_nowait().text and r.errors == 1
 
 
 def test_brain_program_runs_on_when_the_bot_cannot_start(monkeypatch):

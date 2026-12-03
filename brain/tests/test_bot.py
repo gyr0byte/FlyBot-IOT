@@ -2,12 +2,16 @@
 from __future__ import annotations
 
 import types
+import time
+import urllib.error
+from io import BytesIO
 
+import paho.mqtt.client as mqtt
 import pytest
 
 from flybot_brain.bot.core import Bot, BotConfig, Publish, Reply
-from flybot_brain.bot.runner import BotRunner, bot_settings
-from flybot_brain.bot.telegram import FakeTelegram
+from flybot_brain.bot.runner import BotRunner, Pending, bot_settings
+from flybot_brain.bot.telegram import FakeTelegram, HttpTelegram, TelegramError, Update
 from flybot_brain.config import MqttSettings
 from flybot_contract import Contract
 
@@ -26,7 +30,9 @@ class Clock:
 
 def make(**cfg):
     clock = Clock()
-    return Bot(C, BotConfig(frozenset({ME, FRIEND}), **cfg), clock=clock), clock
+    bot = Bot(C, BotConfig(frozenset({ME, FRIEND}), **cfg), clock=clock)
+    bot.connected = True
+    return bot, clock
 
 
 def status(st="cloud", up=3_723_000, seq=1, bat=7.6):
@@ -49,6 +55,11 @@ def brain_state(pref=None, **kw):
     return m
 
 
+def prime(bot):
+    bot.on_mqtt("status", status())
+    bot.on_mqtt("brain/status", brain_status())
+
+
 def event(e, **f):
     return {"v": 3, "seq": 1, "up": 1, "bid": BID, "e": e, **f}
 
@@ -64,8 +75,9 @@ def texts(replies):
                                               ("/stop", "cmd/mode", ("m", "estop"))])
 def test_commands_publish_contract_valid_messages(cmd, name, field):
     bot, _ = make()
+    prime(bot)
     replies, pubs = bot.on_text(ME, cmd)
-    assert len(replies) == 1 and replies[0].chat_id == ME
+    assert replies == []                       # the runner replies after the broker outcome
     (p,) = pubs
     C.validate(p.name, p.msg)
     assert p.name == name and p.msg[field[0]] == field[1] and p.msg["src"] == "bot"
@@ -76,31 +88,23 @@ def mode(m, src):
     return {"v": 2, "seq": 1, "up": 1, "m": m, "src": src}
 
 
-def test_resume_clears_an_estop_the_bot_set():
+@pytest.mark.parametrize("retained", [False, True])
+def test_resume_requires_dashboard_even_with_a_broker_echo_of_bot_estop(retained):
     bot, _ = make()
-    bot.on_text(ME, "/stop")
-    bot.on_mqtt("cmd/mode", mode("estop", "bot"), retained=False)          # our own retained echo
+    prime(bot)
+    assert bot.on_text(ME, "/stop")[1]
+    assert bot.mode is None                     # publishing intent confers no ownership
+    assert bot.on_text(ME, "/resume")[1] == []
+    bot.on_mqtt("cmd/mode", mode("estop", "bot"), retained=retained)
     replies, pubs = bot.on_text(ME, "/resume")
-    (p,) = pubs
-    C.validate(p.name, p.msg)
-    assert p.name == "cmd/mode" and p.msg["m"] == "auto" and p.msg["src"] == "bot" and p.retain and p.qos == 1
-    assert "cleared" in replies[0].text
-
-
-def test_resume_works_before_the_echo_arrives_and_after_a_restart():
-    bot, _ = make()
-    bot.on_text(ME, "/stop")                                                # no echo yet
-    assert bot.on_text(ME, "/resume")[1][0].msg["m"] == "auto"
-    fresh, _ = make()                                                       # bot restarted: learns from the retained message
-    fresh.on_mqtt("cmd/mode", mode("estop", "bot"), retained=True)
-    assert fresh.on_text(FRIEND, "/resume")[1][0].msg["m"] == "auto"
+    assert pubs == [] and "dashboard" in replies[0].text
 
 
 def test_resume_refuses_a_dashboard_estop():
     bot, _ = make()
     bot.on_mqtt("cmd/mode", mode("estop", "dash-3fa2c1"), retained=True)
     replies, pubs = bot.on_text(ME, "/resume")
-    assert pubs == [] and "dashboard" in replies[0].text and "cleared there" in replies[0].text
+    assert pubs == [] and "dashboard" in replies[0].text
 
 
 def test_dashboard_estop_after_a_bot_estop_belongs_to_the_dashboard():
@@ -118,19 +122,28 @@ def test_stop_does_not_take_over_a_dashboard_estop():
     assert bot.on_text(ME, "/resume")[1] == []
 
 
-def test_resume_when_not_stopped_does_nothing():
-    bot, _ = make()
-    replies, pubs = bot.on_text(ME, "/resume")                              # nothing known yet
-    assert pubs == [] and "Nothing to resume" in replies[0].text
+def test_retained_state_mismatch_staleness_and_disconnect_are_fail_closed():
+    bot, clock = make()
+    bot.on_mqtt("status", status(), retained=True)
+    bot.on_mqtt("brain/status", brain_status(), retained=True)
+    assert "status unavailable" in bot.status_text()
+    assert bot.on_text(ME, "/stop")[1] == bot.on_text(ME, "/wake")[1] == []
+    prime(bot)
     bot.on_mqtt("cmd/mode", mode("manual", "dash-3fa2c1"))
-    replies, pubs = bot.on_text(ME, "/resume")
-    assert pubs == [] and "manual" in replies[0].text
-    bot.on_text(ME, "/stop"); bot.on_mqtt("cmd/mode", mode("auto", "dash-3fa2c1"))   # dashboard already cleared it
-    assert bot.on_text(ME, "/resume")[1] == []
+    assert "Mode or ownership unconfirmed" in bot.status_text()
+    assert bot.on_text(ME, "/stop")[1] == []
+    bot.on_mqtt("cmd/mode", mode("auto", "dash-3fa2c1"))
+    assert bot.on_text(ME, "/stop")[1]
+    clock.t += 26
+    assert "stale" in bot.status_text() and bot.on_text(ME, "/stop")[1] == []
+    bot.disconnected()
+    assert "MQTT unavailable" in bot.status_text() and "7.6" not in bot.status_text()
+    assert bot.mode is bot.mode_src is None and bot.on_text(ME, "/resume")[1] == []
 
 
 def test_seq_counts_per_topic():
     bot, _ = make()
+    prime(bot)
     seqs = [bot.on_text(ME, "/good")[1][0].msg["seq"] for _ in range(3)] + [bot.on_text(ME, "/sleep")[1][0].msg["seq"]]
     assert seqs == [0, 1, 2, 0]
 
@@ -142,6 +155,7 @@ def test_strangers_are_ignored():
 
 def test_help_unknown_and_bot_suffix():
     bot, _ = make()
+    prime(bot)
     assert "/status" in bot.on_text(ME, "/help")[0][0].text
     assert "Unknown command" in bot.on_text(ME, "/dance")[0][0].text
     assert bot.on_text(ME, "/good@FlyBotBot")[1][0].msg["r"] == 1
@@ -149,7 +163,7 @@ def test_help_unknown_and_bot_suffix():
 
 def test_status_reports_state_hunger_fear_battery_uptime():
     bot, _ = make()
-    assert "Robot: offline" in bot.status_text()
+    assert "Robot: status unavailable" in bot.status_text()
     bot.on_mqtt("status", status())
     bot.on_mqtt("brain/status", brain_status(lag=3))
     bot.on_mqtt("brain/state", brain_state(les=["mb"]))
@@ -159,11 +173,15 @@ def test_status_reports_state_hunger_fear_battery_uptime():
 
 
 def test_learned_summary():
-    bot, _ = make()
+    bot, clock = make()
+    prime(bot)
+    bot.on_mqtt("brain/state", brain_state())
     assert "Nothing learned" in bot.on_text(ME, "/learned")[0][0].text
     bot.on_mqtt("brain/state", brain_state(pref={"lt": -0.62, "odr": 0.05}))
     text = bot.on_text(ME, "/learned")[0][0].text
     assert "the light: bad (-0.62)" in text and "the odour: neutral (+0.05)" in text
+    clock.t += 4
+    assert "unavailable" in bot.learned_text()
 
 
 # ----------------------------------------------------------------------------- alerts
@@ -222,39 +240,169 @@ def test_learned_preference_alert_once_and_rearmed():
 # ----------------------------------------------------------------------------- settings and runner
 
 def test_bot_settings_need_a_real_token_and_a_chat():
-    assert bot_settings({"TELEGRAM_BOT_TOKEN": "000000000:replace-with-token-from-botfather",
+    assert bot_settings({"TELEGRAM_BOT_TOKEN": "replace-with-token-from-botfather",
                          "TELEGRAM_ALLOWED_CHAT_ID": "000000000"}) is None
     real = "123456789:AAH" + "x" * 32
     assert bot_settings({"TELEGRAM_BOT_TOKEN": real, "TELEGRAM_ALLOWED_CHAT_ID": ""}) is None
-    assert bot_settings({"TELEGRAM_BOT_TOKEN": real, "TELEGRAM_ALLOWED_CHAT_ID": "111, -222 ,x"}) == (real, frozenset({111, -222}))
+    for invalid in ("111, -222", "111, x", "111,", "0000"):
+        assert bot_settings({"TELEGRAM_BOT_TOKEN": real, "TELEGRAM_ALLOWED_CHAT_ID": invalid}) is None
+    assert bot_settings({"TELEGRAM_BOT_TOKEN": real, "TELEGRAM_ALLOWED_CHAT_ID": "111, 222"}) == (real, frozenset({111, 222}))
 
 
 class FakeMqtt:
-    def __init__(self):
+    def __init__(self, rc=mqtt.MQTT_ERR_SUCCESS):
         self.published = []
-
-    def username_pw_set(self, *a): pass
-    def reconnect_delay_set(self, **k): pass
+        self.rc = rc
 
     def publish(self, topic, payload, qos=0, retain=False):
         self.published.append((topic, payload, qos, retain))
+        return types.SimpleNamespace(rc=self.rc, mid=7)
 
 
-def test_runner_end_to_end_with_fake_telegram_and_mqtt():
-    tg, client = FakeTelegram(), FakeMqtt()
-    bot, _ = make()
-    r = BotRunner(MqttSettings("127.0.0.1", 1883, "bot", "x"), C, bot, tg, client=client)
-    r.handle_update(ME, "/stop")
-    r.handle_update(STRANGER, "/good")
+def make_runner(tg=None, **kwargs):
+    bot, wall = make()
+    prime(bot)
+    tg = tg if tg is not None else FakeTelegram()
+    runner = BotRunner(MqttSettings("127.0.0.1", 1883, "bot", "x"), C, bot, tg, wall=wall,
+                       poll_timeout_s=0, **kwargs)
+    return runner, tg, wall
+
+
+def deliver(runner, name, msg, retained=False):
+    wire = types.SimpleNamespace(topic=C.topic(name), payload=C.encode(name, msg), retain=retained)
+    runner._on_message(None, None, wire)
+
+
+@pytest.mark.parametrize("rc,rejected", [(mqtt.MQTT_ERR_SUCCESS, False), (mqtt.MQTT_ERR_SUCCESS, True),
+                                         (mqtt.MQTT_ERR_NO_CONN, False)])
+def test_mqtt_outcome_and_qos(rc, rejected):
+    r, _, _ = make_runner()
+    client = FakeMqtt(rc)
+    p = r.bot.on_text(ME, "/stop")[1][0]
+    request = r.pending = Pending(p, time.monotonic() + 3)
+    assert r._send_pending(client) is (rc == mqtt.MQTT_ERR_SUCCESS)
     (topic, payload, qos, retain), = client.published
     assert topic == C.topic("cmd/mode") and retain and qos == 1 and C.decode("cmd/mode", payload)["m"] == "estop"
-    msg = types.SimpleNamespace(topic=C.topic("events"), payload=C.encode("events", event("low_battery", bat=6.6, cut=False)),
-                                retain=False)
-    r._on_message(None, None, msg)
-    bad = types.SimpleNamespace(topic=C.topic("events"), payload=b"garbage", retain=False)
-    r._on_message(None, None, bad)                                          # invalid: ignored
-    queued = []
-    while not r.outq.empty():
-        queued.append(r.outq.get())
-    assert [q.chat_id for q in queued] == [ME, ME, FRIEND] and "Emergency stop" in queued[0].text
-    assert "6.60 V" in queued[1].text
+    if rc == mqtt.MQTT_ERR_SUCCESS:
+        assert not request.done.is_set()
+        r._on_publish(client, None, 7, types.SimpleNamespace(is_failure=rejected), None)
+        assert ("rejected" if rejected else "acknowledged") in request.result
+    else:
+        assert "publish failed" in request.result
+    assert request.done.is_set()
+
+
+def test_dashboard_race_rechecked_before_stop_reaches_socket():
+    r, _, _ = make_runner()
+    p = r.bot.on_text(ME, "/stop")[1][0]
+    request = r.pending = Pending(p, time.monotonic() + 3)
+    deliver(r, "cmd/mode", mode("estop", "dash-3fa2c1"))
+    client = FakeMqtt()
+    assert r._send_pending(client)
+    assert "dashboard" in request.result and request.done.is_set() and client.published == []
+
+
+def test_disconnect_cancels_unacknowledged_control():
+    r, _, _ = make_runner()
+    client = FakeMqtt()
+    p = r.bot.on_text(ME, "/good")[1][0]
+    request = r.pending = Pending(p, time.monotonic() + 3)
+    assert r._send_pending(client)
+    r._on_disconnect(client, None, None, None, None)
+    assert request.done.is_set() and "unconfirmed" in request.result
+    new_client = FakeMqtt()
+    assert r._send_pending(new_client) and new_client.published == []
+
+
+def test_duplicate_live_heartbeat_does_not_refresh_robot_state():
+    r, _, clock = make_runner()
+    deliver(r, "status", status())
+    clock.t += 26
+    deliver(r, "status", status())
+    assert "stale" in r.bot.status_text()
+    deliver(r, "status", status(seq=2))
+    assert "reported mode auto" in r.bot.status_text()
+
+
+def test_age_auth_and_duplicates_conservatively_filter_updates(monkeypatch):
+    r, tg, wall = make_runner()
+    handled = []
+    monkeypatch.setattr(r.bot, "on_text", lambda chat, text: (handled.append((chat, text)) or [], []))
+    r.connected_after = 1010
+    wall.t = 1020
+    tg.incoming = [Update(20, ME, "/good", 1019, "private"), Update(13, ME, "/bad", 990, "private"),
+                   Update(17, ME, "/wake", 1009, "private"), Update(18, ME, "/sleep", None, "private"),
+                   Update(19, ME, "/good", 1019, "group"), Update(16, STRANGER, "/stop", 1019, "private"),
+                   Update(20, ME, "/good", 1019, "private")]
+    assert r.poll_once() and r.offset == 21
+    tg.incoming = [Update(20, ME, "/bad", 1019, "private")]
+    assert r.poll_once() and handled == [(ME, "/good")]
+    assert r.outq.qsize() == 3
+    r.poll_failed = True
+    tg.incoming = [Update(21, ME, "/sleep", 1020, "private")]
+    assert r.poll_once() and handled == [(ME, "/good")]
+
+
+def test_alert_storm_and_outgoing_queue_stay_bounded():
+    r, _, _ = make_runner(max_outgoing=3)
+    for seq in range(20):
+        deliver(r, "events", {**event("low_battery", bat=6.6, cut=False), "seq": seq})
+    assert r.outq.qsize() == 2
+    for _ in range(20):
+        r.handle_update(ME, "/help")
+    assert r.outq.qsize() == 3 and r.dropped == 19
+    assert "6.60 V" in r.outq.get_nowait()[1].text
+
+
+def test_http_rate_limit_conflict_and_logs_never_expose_token(monkeypatch, caplog):
+    marker = "sensitive-test-marker"
+    client = HttpTelegram(marker)
+
+    def fail(code, body):
+        def request(url, **kwargs):
+            raise urllib.error.HTTPError(url, code, marker, {}, BytesIO(body))
+        monkeypatch.setattr(client._opener, "open", request)
+
+    fail(429, b'{"parameters":{"retry_after":9}}')
+    with pytest.raises(TelegramError) as caught:
+        client.send_message(ME, "message")
+    assert caught.value.retry_after == 9 and marker not in str(caught.value)
+    fail(409, b"untrusted")
+    with pytest.raises(TelegramError, match="conflict"):
+        client.get_updates(None, 1)
+    fail(401, b"untrusted")
+    assert not client.send_message(ME, "message")
+    assert marker not in caplog.text and "HTTP 401" in caplog.text
+
+
+def test_rate_limit_applies_to_polling_and_sends_without_extending_message_lifetime(monkeypatch):
+    runner, telegram, _ = make_runner()
+    attempts = []
+
+    def limited(*args):
+        attempts.append(args)
+        raise TelegramError("rate limit", retry_after=2)
+
+    monkeypatch.setattr(telegram, "get_updates", limited)
+    monkeypatch.setattr(telegram, "send_message", limited)
+    assert not runner.poll_once()
+    assert not runner.send_once(Reply(ME, "expires soon"), time.monotonic() + 1)
+    assert len(attempts) == 1 and runner.dropped == 1
+
+
+def test_http_parser_requires_direct_private_messages(monkeypatch):
+    tg = HttpTelegram("dummy")
+    private = {"text": "/wake", "date": 1001, "chat": {"id": ME, "type": "private"},
+               "from": {"id": ME, "is_bot": False}}
+    monkeypatch.setattr(tg, "_call", lambda *args: {"result": [
+        {"update_id": 1, "message": private},
+        {"update_id": 2, "message": {**private, "chat": {"id": ME, "type": "group"}}},
+        {"update_id": 3, "message": {**private, "from": {"id": FRIEND}}},
+        {"update_id": 4, "message": {**private, "forward_origin": {"type": "user"}}},
+        {"update_id": 5, "message": {**private, "via_bot": {"id": FRIEND}}},
+        {"update_id": 6, "edited_message": private},
+    ]})
+    updates = tg.get_updates(None, 0)
+    assert updates[0] == Update(1, ME, "/wake", 1001, "private")
+    assert [update.update_id for update in updates] == list(range(1, 7))
+    assert not any(update.text for update in updates[1:])
