@@ -3,6 +3,7 @@
 // environment, which wins. Never import this from client components.
 import fs from "node:fs";
 import path from "node:path";
+import "server-only";
 
 let cache: Record<string, string> | null = null;
 
@@ -31,9 +32,9 @@ export function env(key: string, fallback = ""): string {
 export function mqttConfig() {
   const host = env("MQTT_HOST", "127.0.0.1").replace(/^localhost$/, "127.0.0.1");
   const useTls = env("MQTT_USE_TLS", "false") === "true";
-  const port = useTls ? env("MQTT_WSS_PORT", "8884") : env("MQTT_WS_PORT", "9001");
+  const port = useTls ? env("MQTT_TLS_PORT", "8883") : env("MQTT_PORT", "1883");
   return {
-    url: env("MQTT_WS_URL") || `${useTls ? "wss" : "ws"}://${env("MQTT_PUBLIC_HOST", host)}:${port}`,
+    url: `${useTls ? "mqtts" : "mqtt"}://${host}:${port}`,
     username: env("MQTT_DASHBOARD_USER", "dashboard"),
     password: env("MQTT_DASHBOARD_PASS"),
     robotId: env("FLYBOT_ROBOT_ID", "01"),

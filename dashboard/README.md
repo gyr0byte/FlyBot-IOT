@@ -1,76 +1,43 @@
-# dashboard/
+# FlyBot dashboard
 
-Next.js 16 + TypeScript web dashboard (Phase 9). Live view over MQTT WebSockets, history from the
-logger's API, all behind a password login.
+Next.js and TypeScript serve the live view and controls. The Node server connects to MQTT. Browsers use authenticated Server-Sent Events (SSE) for live telemetry, HTTP POSTs for commands and the logger API proxy for history.
 
-## Setup and running
+## Local setup
 
 ```powershell
 cd dashboard
-$env:npm_config_cache = "D:\DevCache\npm"; $env:NEXT_TELEMETRY_DISABLED = "1"
-npm install                       # node_modules here, cache on D:
-copy env.local.example .env.local # then set DASHBOARD_PASSWORD and DASHBOARD_SESSION_SECRET
-npm run build
-npm run start                     # http://localhost:3000   (or: npm run dev)
+$env:npm_config_cache = 'D:\DevCache\npm'
+$env:NEXT_TELEMETRY_DISABLED = '1'
+Copy-Item env.local.example .env.local
+# Set DASHBOARD_PASSWORD and DASHBOARD_SESSION_SECRET before starting.
+npm.cmd run build
+npm.cmd run start
 ```
 
-Needs the broker (WebSockets on 9001), and for the history page the logger API
-(`brain\.venv\Scripts\python -m flybot_brain.logger api`). `infra\start-all.ps1` starts everything.
+Use the local broker on TCP 1883 and the logger API on TCP 8000. Broker settings, the robot ID and the dashboard MQTT role credentials come from the root `.env` and server environment. The dashboard signs a 12-hour HttpOnly, SameSite=Lax login cookie, marked Secure on HTTPS. A production build requires a separate cryptographically random 32-byte secret in hex. Sessions are bounded and process-local. Logout revokes the cookie immediately for command authorization and closes streams on the next check. A restart requires users to sign in again. Failed logins are throttled per process, and a single shared dashboard password grants the dashboard's full control role.
 
-**Settings.** Broker host, WebSocket port, robot ID and the `dashboard` MQTT credentials come from the
-repository's `.env`; `DASHBOARD_PASSWORD`, `DASHBOARD_SESSION_SECRET` and `LOGGER_API_URL` from
-`dashboard/.env.local`. Both are read on the server only.
+## Live telemetry and controls
 
-## How it works
+The shared Node MQTT client subscribes to live and retained robot and brain state. Streams have a bounded queue and close when their browser disconnects, the client falls behind, or the session ends. The dashboard preserves sensor charts, brain state, spike activity and weight heat maps. The history server route retains its read-only logger API.
 
-- **Login:** a password form; the server checks `DASHBOARD_PASSWORD` and sets an HttpOnly cookie
-  signed with `DASHBOARD_SESSION_SECRET` (12 h). `proxy.ts` sends every other page to the login
-  and answers 401 for every other API.
-- **Broker settings** (including the `dashboard` MQTT password) reach the browser only from
-  `/api/mqtt-config`, after login. The browser still holds that password once signed in; the
-  known issue in the root README (proxy MQTT through the server) still applies.
-- **Contract:** `lib/contract.ts` builds every message. Each tab has its own sender name
-  (`dash-` + 6 hex) used in `src` and in the client ID `flybot-01-dash-xxxxxx`; `seq` per topic
-  starts at 0; `up` is milliseconds since the page loaded. `cmd/mode` is published retained, QoS
-  as in contract section 1. The same module is used by the smoke test.
-- **Live page** (`/`): broker / robot / brain online, robot state, decision, battery, Wi-Fi, round
-  trips, brain lag (`brain/status.lag`), tick and sensor health; hunger, fear and habituation
-  gauges; the decision's "why" and learned preferences; 60 s charts of odour left/right, distance
-  and light; spike counts per neuron group; the learned approach/avoid weights as heat maps
-  (2,000 Kenyon cells each); controls; recent events.
-- **Controls:** mode auto / manual / e-stop (`cmd/mode`), a drive pad (`cmd/manual` at 10 Hz while
-  held, stop on release), reward / punish (`reward`), sleep / wake (`brain/sleep`), hunger / fear
-  (`brain/control` `state`), lesion switches, snapshot save / load, reset state / weights
-  (`brain/control`). The brain's acknowledgement for this tab's own commands is shown.
-- **History page** (`/history`, through `/api/history/*` to the logger API): odour and light over a
-  chosen window, a "day in the life" strip (meals, startles, sleep), latency histograms, trial
-  success rates, the event timeline and message reliability.
-- **Smoothness:** React re-renders at most 4 times a second; charts redraw from rolling buffers 5
-  times a second; no chart library. Layout: CSS grid, large type, dark theme; one column on a phone.
+Same-origin command POSTs use a five-topic allowlist and the revision 10 JSON Schemas. The server chooses the robot, topic policy, sender, MQTT sequence and monotonic uptime. Each SSE stream gets its own dashboard sender so multiple tabs can identify their brain acknowledgements. Mode and e-stop, rewards, sleep and wake, lesions, state, parameters, snapshots and resets keep their existing MQTT fields and policies.
 
-## Smoke test
+The drive pad samples at 10 Hz. The server accepts movement only with a live tab, recent sensors, current manual mode and a short-lived grant. It attaches the most recent sensor sequence and a 300 ms TTL. Stop or mode changes invalidate earlier grants, and movement requests are dropped under backpressure. A broker reconnect creates a new MQTT connection with no outgoing replay. HTTP 202 means the server submitted the command to MQTT. The edge still controls expiry, the watchdog, fallback and e-stop.
+
+## Deployment
+
+For the planned systemd and Caddy setup, run a single Node process on a private or loopback port behind Caddy HTTPS. Set `DASHBOARD_ORIGIN` to the exact external HTTPS origin and use a protected server-side environment file. Proxy `/api/live` without response buffering or transformation and permit a long-lived response. Caddy recognizes `text/event-stream` and flushes it immediately. Keep the logger API private. The dashboard uses broker TCP, with `MQTT_USE_TLS=true` and `MQTT_TLS_PORT` available for a TLS broker hostname trusted by Node. It has no dependency on a public MQTT WebSocket listener. The existing listeners may serve other clients or diagnostics. Review dependencies before changing them. Rotate the dashboard MQTT password at rollout if the earlier browser-connected build was in use. [Next.js self-hosting](https://nextjs.org/docs/app/guides/self-hosting#streaming-and-suspense) · [Caddy streaming](https://caddyserver.com/docs/caddyfile/directives/reverse_proxy#streaming)
+
+## Verification
+
+From `dashboard/`, run `node --test scripts/commands.test.ts`, `npm.cmd run typecheck`, and `npm.cmd run build`. With the local broker running and Chromium already installed on D:, run from the repository root:
 
 ```powershell
-infra\start-broker.cmd local       # in another window
-cd dashboard; npm run build; cd ..
-brain\.venv\Scripts\python dashboard\scripts\smoke_all.py
+$env:PLAYWRIGHT_BROWSERS_PATH = 'D:\DevCache\ms-playwright'
+$env:TEMP = $env:TMP = (Resolve-Path .tmp).Path
+brain\.venv\Scripts\python.exe -B dashboard\scripts\smoke_all.py --browser
 ```
 
-Starts brain (with logger, scratch database in `.tmp\smoke`), logger API (port 8765), the simulator
-in real time and the built dashboard (port 3100), then checks the login flow and protected routes
-over HTTP, and runs `scripts/smoke.ts` (Node, the dashboard's own contract module over WebSockets):
-live data must arrive, and every control is published; an independent subscriber validates each
-message against the contract schemas, and the brain must acknowledge every `brain/control` command.
-With `--browser` it also drives a real headless Chromium through the dashboard
-(`scripts/browser_smoke.ts`, Playwright; browsers downloaded to `PLAYWRIGHT_BROWSERS_PATH`, default
-`D:\DevCache\ms-playwright`): login (and a wrong password), every overview panel filling with live
-values, messages and charts updating, spike bars and heat maps drawn, every control clicked (drive
-pad dragged, lesion switch following `brain/state.les`, the brain's acknowledgement shown), frame
-rate over 15 s of live updates, no sideways scrolling at phone width, the history page; and the
-orchestrator validates every message the browser tab published. Screenshots go to `.tmp\smoke\`.
+The orchestrator starts the existing brain, logger, real-time simulator and dashboard. It validates MQTT independently and tests the rendered panels, controls and history with headless Chromium. Focused tests cover rejected requests, stream and session lifecycle, credential exposure, manual timing at the simulator and expiry after browser loss. The standalone MQTT smoke client still uses the loopback WebSocket diagnostic listener.
 
-```powershell
-$env:PLAYWRIGHT_BROWSERS_PATH = "D:\DevCache\ms-playwright"
-cd dashboard; npx playwright install chromium; cd ..     # once
-brain\.venv\Scripts\python dashboard\scripts\smoke_all.py --browser
-```
+Run `brain\.venv\Scripts\python.exe -B dashboard\scripts\mqtt_reconnect_smoke.py` from the root to verify startup and recovery on an isolated loopback broker. This test uses ports 3107 and 31883.

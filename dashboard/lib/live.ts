@@ -1,17 +1,24 @@
-// Live connection to the broker (MQTT over WebSockets as user "dashboard") and the latest state.
+// Authenticated dashboard telemetry and control. MQTT is owned by the Node server.
 // React re-renders at most 4 times a second (version counter, plan step 9.7); charts read the
 // rolling buffers directly on their own redraw timer.
-import mqtt, { MqttClient } from "mqtt";
-import { Json, Outbox, Outgoing, SUBSCRIBE, SensorPoint, nameOf, topic } from "./contract";
+import { Json, Outbox, Outgoing, SensorPoint } from "./contract";
 
-export interface MqttConfig { url: string; username: string; password: string; robotId: string }
 export interface EventItem { t: number; kind: string; text: string }
 
 const HISTORY_MS = 60_000;
 
 export class Live {
   readonly outbox = new Outbox();
-  client: MqttClient | null = null;
+  sender = "–";
+  private stream: EventSource | null = null;
+  private tab = "";
+  private grant = "";
+  private order = 0;
+  private movePending = false;
+  private stopPending = 0;
+  private awaitingGrant = false;
+  private modeAfterStop?: { command: Outgoing; order: number; mode: string | null; expires: number };
+  private checking = false;
   robotId = "01";
   broker: "connecting" | "online" | "offline" = "connecting";
   status: Json | null = null;          // robot status (retained)
@@ -29,21 +36,56 @@ export class Live {
   private dirty = false;
   private listeners = new Set<() => void>();
   private timer: ReturnType<typeof setInterval> | null = null;
+  private retry: ReturnType<typeof setTimeout> | null = null;
 
-  connect(cfg: MqttConfig) {
-    this.robotId = cfg.robotId;
-    this.client = mqtt.connect(cfg.url, {
-      clientId: this.outbox.clientId(cfg.robotId), username: cfg.username, password: cfg.password,
-      protocolVersion: 4, clean: true, reconnectPeriod: 2000, connectTimeout: 5000,
-    });
-    this.client.on("connect", () => {
-      this.broker = "online";
-      this.client!.subscribe(SUBSCRIBE.map((n) => topic(n, this.robotId)), { qos: 1 });
-      this.touch();
-    });
-    this.client.on("close", () => { this.broker = "offline"; this.touch(); });
-    this.client.on("offline", () => { this.broker = "offline"; this.touch(); });
-    this.client.on("message", (t, payload, packet) => this.onMessage(t, payload, packet.retain));
+  connect() {
+    this.disconnect();
+    const stream = new EventSource("/api/live");
+    this.stream = stream;
+    stream.onmessage = ({ data }) => {
+      if (this.stream !== stream) return;
+      const event = JSON.parse(data);
+      switch (event.kind) {
+        case "tab": this.tab = event.id; this.sender = event.src; this.robotId = event.robotId;
+          this.order = 0; this.touch(); break;
+        case "broker": if (event.online) { this.broker = "online"; this.touch(); } else this.offline(); break;
+        case "grant":
+          this.grant = event.grant;
+          if (this.grant && this.awaitingGrant && !this.stopPending) {
+            this.awaitingGrant = false;
+            const next = this.modeAfterStop;
+            this.modeAfterStop = undefined;
+            if (next && next.order === this.order && next.mode === this.mode && next.expires > performance.now())
+              this.send(next.command, next.order);
+          }
+          break;
+        case "mqtt": this.onMessage(event.name, event.msg, event.retained); break;
+        case "clear":
+          if (event.name === "cmd/mode") this.mode = null;
+          if (event.name === "status") this.status = null;
+          if (event.name === "brain/status") this.brainStatus = null;
+          if (event.name === "brain/weights") this.weights = null;
+          this.touch(); break;
+      }
+    };
+    stream.onerror = async () => {
+      if (this.stream !== stream) return;
+      this.tab = "";
+      this.offline();
+      if (this.checking) return;
+      this.checking = true;
+      try {
+        const response = await fetch("/api/live", { method: "HEAD", cache: "no-store" });
+        if (this.stream === stream && response.status === 401) {
+          stream.close();
+          window.location.assign("/login");
+          return;
+        }
+      } catch { /* EventSource will reconnect when the network returns */ }
+      finally { this.checking = false; }
+      if (this.stream === stream && stream.readyState === EventSource.CLOSED && !this.retry)
+        this.retry = setTimeout(() => { if (this.stream === stream) this.connect(); }, 1000);
+    };
     this.timer = setInterval(() => {
       if (this.dirty) {
         this.dirty = false;
@@ -55,7 +97,12 @@ export class Live {
 
   disconnect() {
     if (this.timer) clearInterval(this.timer);
-    this.client?.end(true);
+    if (this.retry) clearTimeout(this.retry);
+    this.retry = null;
+    this.stream?.close();
+    this.stream = null;
+    this.tab = "";
+    this.offline();
   }
 
   subscribe = (listener: () => void) => {
@@ -66,24 +113,72 @@ export class Live {
   getVersion = () => this.version;
 
   publish(o: Outgoing) {
-    if (!this.client || this.broker !== "online") return false;
-    this.client.publish(topic(o.topic, this.robotId), JSON.stringify(o.msg), { qos: o.qos, retain: o.retain });
-    if (o.topic !== "cmd/manual") this.addEvent("sent", `${o.topic} ${JSON.stringify(stripCommon(o.msg))}`);
+    if (!this.tab || this.broker !== "online") {
+      if (o.topic !== "cmd/manual") { this.addEvent("refused", "Broker offline"); this.touch(); }
+      return false;
+    }
+    const manual = o.topic === "cmd/manual";
+    const moving = manual && (o.msg.l !== 0 || o.msg.r !== 0);
+    if (moving && (this.movePending || !this.grant || this.mode !== "manual")) return false;
+    const order = ++this.order;
+    if (o.topic === "cmd/mode") {
+      this.modeAfterStop = undefined;
+      if (o.msg.m !== "estop" && (this.stopPending || this.awaitingGrant)) {
+        // A mode button pressed just after release is a new intent. Wait for a
+        // server grant after the release instead of sending a revoked grant.
+        this.modeAfterStop = { command: o, order, mode: this.mode, expires: performance.now() + 400 };
+        return true;
+      }
+    }
+    this.send(o, order);
     return true;
   }
 
+  private send(o: Outgoing, order: number) {
+    const manual = o.topic === "cmd/manual";
+    const moving = manual && (o.msg.l !== 0 || o.msg.r !== 0);
+    if (moving) this.movePending = true;
+    if (manual && !moving) { this.stopPending = order; this.awaitingGrant = true; }
+    const fields = stripCommon(o.msg, ["ttl", "rs"]);
+    const tab = this.tab;
+    void fetch("/api/commands", {
+      method: "POST", headers: { "Content-Type": "application/json" }, cache: "no-store",
+      body: JSON.stringify({ tab, grant: this.grant, order, topic: o.topic, fields }),
+      signal: AbortSignal.timeout(moving ? 180 : 600),
+    }).then((r) => {
+      if (this.tab !== tab) return;
+      if (r.status === 401) window.location.assign("/login");
+      if (!manual) {
+        this.addEvent(r.ok ? "sent" : "refused", o.topic + (r.ok ? " " + JSON.stringify(fields) : " (" + r.status + ")"));
+        this.touch();
+      }
+    }).catch(() => {
+      if (!manual && this.tab === tab) { this.addEvent("refused", o.topic + " delivery unknown"); this.touch(); }
+    }).finally(() => {
+      if (moving) this.movePending = false;
+      if (this.tab === tab && this.stopPending === order) this.stopPending = 0;
+    });
+  }
+
   private touch() { this.dirty = true; }
+
+  private offline() {
+    this.broker = "offline";
+    this.grant = "";
+    this.stopPending = 0;
+    this.awaitingGrant = false;
+    this.modeAfterStop = undefined;
+    this.mode = null;
+    this.status = this.brainStatus = this.brainState = this.weights = null;
+    this.touch();
+  }
 
   private addEvent(kind: string, text: string) {
     this.events.unshift({ t: Date.now(), kind, text });
     if (this.events.length > 30) this.events.length = 30;
   }
 
-  private onMessage(fullTopic: string, payload: Uint8Array, retained: boolean) {
-    const name = nameOf(fullTopic, this.robotId);
-    if (!name || payload.length === 0) return;
-    let msg: Json;
-    try { msg = JSON.parse(new TextDecoder().decode(payload)); } catch { return; }
+  private onMessage(name: string, msg: Json, retained: boolean) {
     this.received++;
     const now = Date.now();
     switch (name) {
@@ -93,7 +188,7 @@ export class Live {
         this.sensors.push({ t: now, ol: msg.ol as number | null, or: msg.or as number | null, d: msg.d as number | null,
           lt: msg.lt as number | null });
         const cutoff = now - HISTORY_MS;
-        while (this.sensors.length && this.sensors[0].t < cutoff) this.sensors.shift();
+        while (this.sensors.length > 1600 || (this.sensors.length && this.sensors[0].t < cutoff)) this.sensors.shift();
         break;
       }
       case "status": this.status = msg; if (!retained || msg.st === "offline") this.addEvent("robot", `status ${msg.st}`); break;

@@ -3,22 +3,18 @@ import Link from "next/link";
 import { useCallback, useEffect, useState, useSyncExternalStore } from "react";
 import { Controls } from "../components/Controls";
 import { Gauge, LineChart, SpikeBars, Stat, WeightsHeatmap } from "../components/widgets";
-import { live, type MqttConfig } from "../lib/live";
+import { live } from "../lib/live";
 
 type J = Record<string, any>;
 const STATE_TONE: Record<string, "ok" | "warn" | "bad"> = { cloud: "ok", manual: "warn", escape: "warn", fallback: "warn",
   sleep: "warn", boot: "warn", estop: "bad", offline: "bad" };
 
 export default function Dashboard() {
-  const [error, setError] = useState<string | null>(null);
   const [mounted, setMounted] = useState(false);        // same first render on server and client (hydration)
   useEffect(() => {
     setMounted(true);
     if (!live) return;
-    fetch("/api/mqtt-config", { cache: "no-store" })
-      .then((r) => (r.ok ? r.json() : Promise.reject(new Error(`config ${r.status}`))))
-      .then((cfg: MqttConfig) => live!.connect(cfg))
-      .catch((e) => setError(String(e)));
+    live.connect();
     return () => live?.disconnect();
   }, []);
   useSyncExternalStore(live?.subscribe ?? (() => () => {}), live?.getVersion ?? (() => 0), () => 0);
@@ -38,7 +34,6 @@ export default function Dashboard() {
         <nav><Link href="/history">History</Link>
           <form method="post" action="/api/logout"><button className="link">Sign out</button></form></nav>
       </header>
-      {error && <p className="bad-text">Cannot load broker settings: {error}</p>}
 
       <section className="grid overview">
         <Stat label="Broker" value={live.broker} tone={live.broker === "online" ? "ok" : "bad"} />

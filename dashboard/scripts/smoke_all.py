@@ -16,6 +16,7 @@ from __future__ import annotations
 import json
 import os
 import socket
+import statistics
 import subprocess
 import sys
 import threading
@@ -25,13 +26,14 @@ from pathlib import Path
 import httpx
 import paho.mqtt.client as mqtt
 from paho.mqtt.enums import CallbackAPIVersion
+import yaml
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "brain"))
 from flybot_brain.config import MqttSettings, read_env  # noqa: E402
 from flybot_contract import Contract, ContractError  # noqa: E402
 
-WORK = ROOT / ".tmp" / "smoke"
+WORK = Path(os.environ.get("FLYBOT_DASHBOARD_SMOKE_DIR", str(ROOT / ".tmp" / "smoke"))).resolve()
 API_PORT, WEB_PORT = 8765, 3100
 WEB = f"http://127.0.0.1:{WEB_PORT}"
 results: list[tuple[str, bool, str]] = []
@@ -83,6 +85,33 @@ def run_browser(base_env: dict, captured: list, errors: list, want: set) -> None
     if rep.get("screenshots"):
         print("screenshots:", ", ".join(str(WORK / s) for s in rep["screenshots"]))
 
+    secure = subprocess.run(["node", "scripts/secure_smoke.ts"], cwd=ROOT / "dashboard", capture_output=True,
+                            text=True, timeout=120, env=env)
+    check("secure browser regression suite", secure.returncode == 0,
+          "" if secure.returncode == 0 else secure.stderr[-1500:])
+    if secure.returncode:
+        return
+    verified = json.loads(secure.stdout)
+    for name in verified["checks"]:
+        check(name, True)
+    timeline = [json.loads(line) for line in (WORK / "sim-probe.jsonl").read_text(encoding="utf-8").splitlines()
+                if line.strip()]
+    mover = verified["driveSender"]
+    motion = [m for m in verified["motion"] if m["status"] == 202]
+    received = [e for e in timeline if e["kind"] == "manual" and e["msg"]["src"] == mover]
+    latencies = [v["wall_ms"] - m["at"] for m, v in zip(motion, received)]
+    interval = statistics.median(b["at"] - a["at"] for a, b in zip(motion, motion[1:]))
+    check("manual entered simulator at 10 Hz with fixed 300 ms TTL and valid correlation",
+          len(received) == len(motion) and len(motion) >= 18 and 85 <= interval <= 115
+          and all(e["msg"]["ttl"] == 300 and e["state"] == "manual" and
+                  0 <= e["sensor_seq"] - e["msg"]["rs"] <= 5 for e in received)
+          and all(0 <= ms < 225 for ms in latencies),
+          f"{len(received)}/{len(motion)} received, median interval {interval:.0f} ms; "
+          f"browser dispatch to simulator receipt median {statistics.median(latencies):.1f} ms, max {max(latencies):.0f} ms")
+    ttl = [e for e in timeline if e["kind"] == "ttl" and e["msg"]["src"] == mover and e["wall_ms"] >= verified["lossAt"]]
+    check("edge target became zero on TTL after browser closed without a zero command",
+          bool(ttl) and ttl[0]["target"] == [0, 0] and 0 <= ttl[0]["robot_ms"] - ttl[0]["expired_ms"] <= 20)
+    check("simulator received dashboard emergency stop", any(e["kind"] == "estop" for e in timeline))
 
 def main() -> int:
     WORK.mkdir(parents=True, exist_ok=True)
@@ -91,12 +120,26 @@ def main() -> int:
         p.unlink()
     env_file = read_env()
     local = (ROOT / "dashboard" / ".env.local").read_text(encoding="utf-8")
-    password = next(l.split("=", 1)[1].strip() for l in local.splitlines() if l.startswith("DASHBOARD_PASSWORD="))
+    password = os.environ.get("DASHBOARD_PASSWORD") or next(
+        l.split("=", 1)[1].strip() for l in local.splitlines() if l.startswith("DASHBOARD_PASSWORD="))
     check("broker reachable (1883, 9001)", port_open(1883) and port_open(9001))
     if not results[-1][1]:
         return 1
     base_env = {**os.environ, "PYTHONPYCACHEPREFIX": os.environ.get("PYTHONPYCACHEPREFIX", r"D:\Tools\cache\pycache"),
                 "FLYBOT_DB_PATH": str(db), "NEXT_TELEMETRY_DISABLED": "1"}
+    web_env = {"LOGGER_API_URL": f"http://127.0.0.1:{API_PORT}", "DASHBOARD_ORIGIN": WEB}
+    if "--browser" in sys.argv:
+        # Advance only this test Node process's wall clock. Nothing in the app accepts a clock override.
+        clock = WORK / "clock-offset.txt"
+        clock.write_text("0", encoding="ascii")
+        preload = WORK / "test-clock.cjs"
+        preload.write_text(
+            'const fs=require("node:fs"), real=Date.now; let last=0, offset=0;\n'
+            'Date.now=()=>{const now=real(); if(now-last>20){last=now; '
+            'offset=+fs.readFileSync(process.env.DASHBOARD_TEST_CLOCK_FILE,"ascii")||0} return now+offset};\n',
+            encoding="ascii")
+        base_env["DASHBOARD_TEST_CLOCK_FILE"] = str(clock)
+        web_env["NODE_OPTIONS"] = f'{base_env.get("NODE_OPTIONS", "")} --require="{preload.as_posix()}"'.strip()
     procs: list[subprocess.Popen] = []
 
     def start(name, cmd, cwd, extra=None):
@@ -136,11 +179,19 @@ def main() -> int:
     try:
         bp = str(ROOT / "brain" / ".venv" / "Scripts" / "python.exe")
         sp = str(ROOT / "sim" / ".venv" / "Scripts" / "python.exe")
-        start("brain", [bp, "-B", "-m", "flybot_brain", "--controller", "neural", "--no-persistence"], ROOT / "brain")
+        cfg = yaml.safe_load((ROOT / "brain/config/brain.yaml").read_text(encoding="utf-8"))
+        cfg["persistence"]["dir"] = str(WORK / "snapshots")
+        config = WORK / "brain.yaml"
+        config.write_text(yaml.safe_dump(cfg), encoding="utf-8")
+        start("brain", [bp, "-B", "-m", "flybot_brain", "--config", str(config), "--controller", "neural",
+                        "--no-persistence", "--no-bot"], ROOT / "brain")
         start("api", [bp, "-B", "-m", "flybot_brain.logger", "--db", str(db), "api", "--port", str(API_PORT)], ROOT / "brain")
-        start("sim", [sp, "-B", "-m", "flybot_sim", "batch", "--realtime", "--trials", "60", "--duration", "150",
-                      "--scenario", "default", "--out", str(WORK / "sim.csv")], ROOT / "sim")
-        start("web", f"npx next start -p {WEB_PORT}", ROOT / "dashboard", {"LOGGER_API_URL": f"http://127.0.0.1:{API_PORT}"})
+        probe = WORK / "sim-probe.jsonl"
+        probe.write_text("", encoding="utf-8")
+        start("sim", [sp, "-B", str(ROOT / "dashboard/scripts/sim_probe.py")],
+              ROOT / "sim", {"FLYBOT_SIM_PROBE": str(probe)})
+        start("web", ["node", "node_modules/next/dist/bin/next", "start", "-H", "127.0.0.1", "-p", str(WEB_PORT)],
+              ROOT / "dashboard", web_env)
         check("logger API up", wait_port(API_PORT, 20))
         check("dashboard up", wait_port(WEB_PORT, 40))
         time.sleep(12)                                    # robot boot + odour warm-up in the simulator
@@ -150,19 +201,20 @@ def main() -> int:
             r = h.get("/")
             check("page needs login", r.status_code in (302, 303, 307, 308) and "/login" in r.headers.get("location", ""),
                   f"{r.status_code}")
-            check("API needs login", h.get("/api/mqtt-config").status_code == 401)
+            check("telemetry and commands need login", h.head("/api/live").status_code == 401
+                  and h.post("/api/commands", json={}).status_code == 401)
             check("login page served", h.get("/login").status_code == 200)
-            r = h.post("/api/login", data={"password": "wrong"})
+            r = h.post("/api/login", data={"password": "wrong"}, headers={"Origin": WEB})
             check("wrong password refused", "error=1" in r.headers.get("location", "") and "flybot_session" not in r.cookies)
-            r = h.post("/api/login", data={"password": password})
+            r = h.post("/api/login", data={"password": password}, headers={"Origin": WEB})
             check("right password signs in", r.status_code == 303 and "flybot_session" in h.cookies)
             check("redirects stay on the browser's host (relative Location)",
                   r.headers.get("location") == "/", r.headers.get("location", ""))
             check("live page served", h.get("/").status_code == 200)
             check("history page served", h.get("/history").status_code == 200)
-            cfg = h.get("/api/mqtt-config").json()
-            check("broker settings after login", cfg.get("url", "").startswith("ws://") and cfg.get("username") == "dashboard"
-                  and bool(cfg.get("password")), cfg.get("url", ""))
+            check("old credential route removed", h.get("/api/mqtt-config").status_code == 404)
+            check("cross-origin commands rejected",
+                  h.post("/api/commands", json={}, headers={"Origin": "https://invalid.example"}).status_code == 403)
             hh = h.get("/api/history/health")
             check("logger API through the dashboard", hh.status_code == 200 and hh.json().get("ok") is True)
             sn = h.get("/api/history/sensors", params={"minutes": 5}).json()

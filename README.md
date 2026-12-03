@@ -28,7 +28,7 @@ College IoT project (Cloud Computing and Internet of Things). Background:
   ┌──────────── brain program (Python) ────────────┐               ┌───────────────┐ ┌───────────┐
   │ brain : spiking network → cmd/motor, cmd/sleep,│               │ Dashboard     │ │ (browser) │
   │         brain/state, brain/weights, pong       │               │ Next.js + TS  │ │ live view,│
-  │ logger: every topic → SQLite                   │               │ over WebSocket│ │ controls  │
+  │ logger: every topic → SQLite                   │               │ MQTT → SSE    │ │ controls  │
   │ bot   : Telegram alerts, /good /bad /stop      │               └───────────────┘ └───────────┘
   └────────────────────────────────────────────────┘
 ```
@@ -37,8 +37,8 @@ College IoT project (Cloud Computing and Internet of Things). Background:
   The brain runs a 20 Hz control tick and publishes wheel commands with a short time-to-live.
   If commands stop arriving, the robot falls back to local wandering.
 - **Fast reflexes stay on the robot.** Looming escape and obstacle stop never wait for the cloud.
-- **Dashboard and Telegram bot are just more MQTT clients.** They read state and send
-  mode changes, manual driving, rewards and brain controls.
+- **The Next.js server and Telegram bot connect to MQTT.** The browser receives telemetry through
+  authenticated SSE and submits validated controls over same-origin HTTP.
 - **Programs only talk through MQTT.** The [message contract](docs/message-contract.md) defines
   every topic and payload, and the broker's access-control list decides who may publish what.
   The simulator can stand in for the robot, and the brain can move from laptop to cloud
@@ -98,10 +98,9 @@ logger, logger API, dashboard; `-Sim` adds the simulator). Build the dashboard o
 
 ## Known issues / later
 
-- **Dashboard MQTT password is visible in the browser.** The dashboard connects to the broker
-  directly over WebSockets, so the `dashboard` credentials reach every browser that opens it.
-  Later: proxy MQTT through the Next.js server so the password stays server-side. Until then the
-  dashboard needs its own login and TLS in production (contract §9).
+- **Dashboard production setup.** Use HTTPS, the configured external origin and an independent
+  session-signing secret. Deploy the dashboard as one Node process so all requests use the same
+  session and MQTT state. See [dashboard deployment](dashboard/README.md#deployment).
 - **Weight list length is not schema-checked.** JSON Schema cannot check that `brain/weights`
   `ap` and `av` each have exactly `n` items. The brain must check this before publishing, and
   receivers (dashboard, logger) must check it before use (contract §3.11).

@@ -9,7 +9,7 @@ import { chromium, type Page } from "playwright";
 const WEB = process.env.WEB_URL ?? "http://127.0.0.1:3100";
 const OUT = process.env.SCREEN_DIR ?? path.resolve(import.meta.dirname, "..", "..", ".tmp", "smoke");
 const local = fs.readFileSync(path.resolve(import.meta.dirname, "..", ".env.local"), "utf8");
-const PASSWORD = /^DASHBOARD_PASSWORD=(.*)$/m.exec(local)?.[1].trim() ?? "";
+const PASSWORD = process.env.DASHBOARD_PASSWORD ?? /^DASHBOARD_PASSWORD=(.*)$/m.exec(local)?.[1].trim() ?? "";
 const checks: Record<string, boolean | string> = {};
 const consoleErrors: string[] = [];
 
@@ -32,7 +32,20 @@ async function waitStat(page: Page, label: string, pred: (v: string) => boolean,
 async function main() {
   const browser = await chromium.launch();
   const page = await browser.newPage({ viewport: { width: 1440, height: 1000 } });
+  let refusedMovement = 0;
   page.on("console", (m) => { if (m.type() === "error") consoleErrors.push(m.text()); });
+  page.on("response", (r) => {
+    if (r.status() < 400) return;
+    const route = new URL(r.url()).pathname;
+    if (route === "/api/commands") {
+      const intent = r.request().postDataJSON();
+      if (r.status() === 409 && intent.topic === "cmd/manual" && (intent.fields.l || intent.fields.r)) {
+        refusedMovement++;
+        return;
+      }
+      consoleErrors.push(`${r.status()} ${route} ${intent.topic}`);
+    } else consoleErrors.push(`${r.status()} ${route}`);
+  });
   page.on("pageerror", (e) => consoleErrors.push(String(e)));
   page.on("dialog", (d) => d.accept());
 
@@ -128,7 +141,14 @@ async function main() {
   checks["history page shows logged data"] = relRows > 0 ? `${relRows} reliability rows` : false;
   await page.screenshot({ path: path.join(OUT, "history-desktop.png"), fullPage: true });
 
-  checks["no console errors"] = consoleErrors.length === 0;
+  // Chromium logs an HTTP error for a refused movement superseded by a stop.
+  for (let i = consoleErrors.length - 1; i >= 0 && refusedMovement; i--) {
+    if (consoleErrors[i] === "Failed to load resource: the server responded with a status of 409 (Conflict)") {
+      consoleErrors.splice(i, 1);
+      refusedMovement--;
+    }
+  }
+  checks["no unexpected console errors"] = consoleErrors.length === 0;
   await browser.close();
   console.log(JSON.stringify({ src, checks, fps, consoleErrors, screenshots: ["dashboard-desktop.png", "dashboard-phone.png", "history-desktop.png"] }));
 }

@@ -16,11 +16,11 @@ export function Controls({ live }: { live: Live }) {
   const [hun, setHun] = useState(0.5);
   const [fear, setFear] = useState(0.0);
   const [name, setName] = useState("");
-  const ack = st?.ack && st.ack.src === ob.src ? st.ack : null;
+  const ack = st?.ack && st.ack.src === live.sender ? st.ack : null;
 
   return (
     <div className="card controls">
-      <div className="card-title">Controls <span className="muted">as {ob.src}</span></div>
+      <div className="card-title">Controls <span className="muted">as {live.sender}</span></div>
 
       <section>
         <h3>Mode <span className="muted">now: {live.mode ?? "–"}</span></h3>
@@ -91,13 +91,28 @@ function DrivePad({ live }: { live: Live }) {
   const vec = useRef<{ x: number; y: number } | null>(null);
   const [shown, setShown] = useState<{ x: number; y: number } | null>(null);
   useEffect(() => {
+    const stop = () => {
+      if (!vec.current) return;
+      vec.current = null;
+      setShown(null);
+      live.publish(live.outbox.manual(0, 0, null));
+    };
     const id = setInterval(() => {
       const v = vec.current;
       if (!v) return;
+      if (live.broker !== "online" || live.mode !== "manual") { stop(); return; }
       const fwd = -v.y, turn = v.x;
       live.publish(live.outbox.manual(fwd + turn * 0.6, fwd - turn * 0.6, live.lastSensorsSeq));
     }, 100);
-    return () => clearInterval(id);
+    const hidden = () => { if (document.hidden) stop(); };
+    document.addEventListener("visibilitychange", hidden);
+    window.addEventListener("blur", stop);
+    return () => {
+      clearInterval(id);
+      document.removeEventListener("visibilitychange", hidden);
+      window.removeEventListener("blur", stop);
+      stop();
+    };
   }, [live]);
   const update = (e: React.PointerEvent) => {
     const r = pad.current!.getBoundingClientRect();
@@ -107,13 +122,15 @@ function DrivePad({ live }: { live: Live }) {
     setShown({ x, y });
   };
   const stop = () => {
+    if (!vec.current) return;
     vec.current = null;
     setShown(null);
     live.publish(live.outbox.manual(0, 0, live.lastSensorsSeq));
   };
   return (
     <div ref={pad} className="pad" onPointerDown={(e) => { (e.target as Element).setPointerCapture(e.pointerId); update(e); }}
-      onPointerMove={(e) => vec.current && update(e)} onPointerUp={stop} onPointerCancel={stop} role="slider"
+      onPointerMove={(e) => vec.current && update(e)} onPointerUp={stop} onPointerCancel={stop}
+      onLostPointerCapture={stop} role="slider"
       aria-label="drive pad">
       <div className="pad-cross" />
       {shown && <div className="pad-dot" style={{ left: `${(shown.x + 1) * 50}%`, top: `${(shown.y + 1) * 50}%` }} />}
