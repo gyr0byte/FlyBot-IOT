@@ -32,7 +32,7 @@ Testing below refers to recorded repository evidence. The Azure acceptance repor
 | 4 · Baseline | Brain entry point, sensor-clocked control, stale-input handling and rule-based controller implemented. Unit tests and local MQTT simulator batches are documented in the [brain README](../brain/README.md). |
 | 5.1–5.12 · Neural controller | Designed circuit and LIF engine, receptor and antennal-lobe layers, steering, mushroom body and dopamine learning, hunger/fear, edge habituation, sleep, lesions, explanations and persistence implemented. Tests, simulation runs and an offline Brian2 comparison are documented in the [brain](../brain/README.md), [simulator](../sim/README.md) and [analysis](../analysis/README.md) READMEs. |
 | 5.13 · FlyWire | 5.13A structurally validated. 5.13B implements an opt-in hybrid. Formal-result ingestion and statistical analysis for Phase 5.13C remain pending. The default neural path uses designed connectivity. |
-| 6 · Firmware | Implemented and historically built for `esp32dev`. The [firmware summary](firmware-summary.md) records 32 passing native tests, Python/C++ edge parity over 100,040 control steps and strict message cross-checks. Flash, electrical, sensor and motor calibration, physical reflex latency, Wi-Fi and TLS remain unverified on hardware. |
+| 6 · Firmware | Implemented and historically built for `esp32dev`. The [Task 013A audit](firmware-readiness-audit.md) found motor safety and TLS commissioning blockers. The [historical host evidence](firmware-summary.md) covers the portable edge and messages. Physical acceptance remains pending. |
 | 7 · Robot integration | Pending physical bring-up and calibration. The [checklist](hardware-bringup.md) is the verification route for laptop MQTT, safety and initial trials. |
 | 8 · Logger and API | SQLite, reliability counters, retention, CSV export and FastAPI endpoints implemented. The offline trial importer validates simulator CSVs and Phase 5.13C artifacts, including returned ZIPs verified by the transfer kit. |
 | 9 · Dashboard | Login, live views, charts, controls and history implemented. Historical typecheck, build and 45/45 integrated checks with headless Chromium are recorded in the [overnight summary](overnight-summary.md). The browser smoke covered about one minute of live operation. |
@@ -120,6 +120,10 @@ The full historical and formal FlyWire comparisons were outside this verificatio
 
 On 2026-12-03 the operator commissioned signed release `64012dafd5bf16c8898f434661cddb9a93edbff9`. The [acceptance report](azure-commissioning.md) records nine MQTT authentication cases, targeted publish denials, public HTTPS and dashboard login, one same-VM digital-twin run, and a 12-table isolated SQLite restore with matching row counts. All five services recovered after a service restart, with the broker retaining the original e-stop. The operator verified the encrypted off-VM backups and deallocated the VM. Automatic recovery from deallocation and external ESP32 TLS remain open.
 
+## ESP32 readiness and hardware safety audit (Task 013A)
+
+The [readiness audit](firmware-readiness-audit.md) rates the current image **NOT READY** for hardware commissioning. It records seven P0 and four P1 blockers. The serial test can bypass e-stop, the reflex queue can lose a stop, and the portable C++ edge reproduced stale motion on mode release, residual expired output and offline fallback. The installed ESP32 X.509 library returns false for both certificate date predicates despite the firmware's NTP gate. Independent motor-power isolation, electrical measurements, board TLS and watchdog acceptance remain required.
+
 ## Discrepancies, risks and remaining dependencies
 
 - The original plan calls for Docker and production Compose. The current deployment uses native Mosquitto, Caddy and systemd. Production service and configuration templates are in [infra/azure](../infra/azure/README.md).
@@ -131,7 +135,7 @@ On 2026-12-03 the operator commissioned signed release `64012dafd5bf16c8898f4346
 
 ## Next work in dependency order
 
-1. Follow the [Task 013 handoff](azure-commissioning.md#task-013-handoff) and the [initial bench bring-up](hardware-bringup.md). Confirm hardware availability, start with motor power isolated, and verify power, flash, sensors and local MQTT before advancing.
+1. Resolve the [Task 013A motor safety and firmware gates](firmware-readiness-audit.md#task-013b-scope-and-build-prerequisites) in Task 013B. Confirm hardware and wiring without power, then follow the staged checks with motor power isolated.
 2. During a separately authorized VM startup, verify automatic recovery and retained e-stop before allowing external ESP32 TLS. Verify certificate rejection, then exercise physical watchdog, fallback and movement safety before calibrated trials.
 3. Verify live Telegram, complete the dependency security review, and rehearse neural snapshot, broker and fresh-VM recovery.
 4. Ingest formal results and run the predeclared analysis, reevaluate historical sleep findings where applicable, and finish the research documentation, soak testing and demo rehearsal.
