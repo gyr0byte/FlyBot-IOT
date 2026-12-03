@@ -74,6 +74,11 @@ def main(argv=None) -> int:
     p = sub.add_parser("prune")
     p.add_argument("--days", type=float, default=7.0)
     sub.add_parser("stats")
+    i = sub.add_parser("import-trials", help="validate and import simulator trial results offline")
+    i.add_argument("source")
+    i.add_argument("--experiment", help="stable identifier (required for CSV and commissioning)")
+    i.add_argument("--dry-run", action="store_true")
+    i.add_argument("--verifier", help="trusted Phase 5.13C transfer kit portable.py, required for ZIP archives")
     a = sub.add_parser("api")
     a.add_argument("--host", default="127.0.0.1")
     a.add_argument("--port", type=int, default=8000)
@@ -89,6 +94,9 @@ def main(argv=None) -> int:
         print(json.dumps(tools.prune(db, args.days)))
     elif args.cmd == "stats":
         print(json.dumps(tools.stats(db), indent=1))
+    elif args.cmd == "import-trials":
+        from .trial_cli import import_trials
+        return import_trials(args, db)
     elif args.cmd == "api":
         import uvicorn
         from .api import create_app

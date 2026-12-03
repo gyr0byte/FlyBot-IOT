@@ -21,10 +21,10 @@ export default function History() {
   useEffect(() => {
     setLoading(true);
     Promise.all([get(`sensors?minutes=${minutes}&max_points=600`), get(`events?minutes=${minutes}&limit=200`),
-      get(`latency?minutes=${minutes}`), get("trials?limit=500"), get(`timeline?minutes=${minutes}`), get("reliability"),
+      get(`latency?minutes=${minutes}`), get(`timeline?minutes=${minutes}`), get("reliability"),
       get("health")])
-      .then(([sensors, events, latency, trials, timeline, reliability, health]) => {
-        setData({ sensors, events, latency, trials, timeline, reliability, health });
+      .then(([sensors, events, latency, timeline, reliability, health]) => {
+        setData({ sensors, events, latency, timeline, reliability, health });
         setLoading(false);
       });
   }, [minutes]);
@@ -60,15 +60,8 @@ export default function History() {
           <Histogram title="sensor → command" s={data.latency?.crtt_ms} />
           <p className="muted">Brain tick: median {data.latency?.tick_ms?.median ?? "–"} ms · max lag {data.latency?.lag_max ?? "–"}</p>
         </div>
-        <div className="card">
-          <div className="card-title">Trials</div>
-          {(data.trials?.summary ?? []).length === 0 ? <p className="muted">No trials recorded yet.</p> :
-            <table><thead><tr><th>Scenario</th><th>Controller</th><th>Trials</th><th>Success</th></tr></thead>
-              <tbody>{data.trials.summary.map((s: J) => (
-                <tr key={`${s.scenario}${s.controller}`}><td>{s.scenario}</td><td>{s.controller}</td><td>{s.n}</td>
-                  <td>{s.rate !== null ? `${Math.round(s.rate * 100)}%` : "–"}</td></tr>))}</tbody></table>}
-        </div>
       </section>
+      <TrialHistory />
 
       <section className="grid lower">
         <div className="card events">
@@ -86,6 +79,70 @@ export default function History() {
         </div>
       </section>
     </main>
+  );
+}
+
+const TRIAL_FILTERS = ["experiment", "scenario", "controller", "circuit", "condition", "phase"] as const;
+
+function TrialHistory() {
+  const [query, setQuery] = useState("limit=20");
+  const [data, setData] = useState<J | null>(null);
+  const [loading, setLoading] = useState(true);
+  useEffect(() => {
+    let current = true;
+    get(`trials?${query}`).then((value) => {
+      if (current) {
+        setData(value);
+        setLoading(false);
+      }
+    });
+    return () => { current = false; };
+  }, [query]);
+  const groups = data?.groups ?? data?.summary ?? [];
+  return (
+    <section className="card">
+      <div className="card-title">Trial history</div>
+      <form className="btn-row" onSubmit={(event) => {
+        event.preventDefault();
+        const params = new URLSearchParams({ limit: "20" });
+        for (const [key, value] of new FormData(event.currentTarget)) {
+          if (typeof value === "string" && value.trim()) params.set(key, value.trim());
+        }
+        if (params.toString() !== query) { setLoading(true); setQuery(params.toString()); }
+      }}>
+        {TRIAL_FILTERS.map((name) => <input key={name} className="text" style={{ width: "min(11rem, 100%)" }}
+          name={name} placeholder={name} aria-label={name} />)}
+        <select name="source_type" aria-label="Trial source">
+          <option value="">All sources</option>
+          {["formal", "commissioning", "historical", "recorded"].map((v) => <option key={v}>{v}</option>)}
+        </select>
+        <select name="validity" aria-label="Trial validity">
+          <option value="">All validity states</option>
+          {["valid", "unverified", "invalid", "interrupted"].map((v) => <option key={v}>{v}</option>)}
+        </select>
+        <button type="submit">Filter trials</button>
+      </form>
+      {loading ? <p className="muted">Loading trials…</p> : !data ? <p className="muted">Trial history unavailable.</p> : <>
+        <p className="muted">Descriptive arrival rates for all matching rows. Invalid and interrupted attempts are excluded from arrival rates. Historical and recorded trials may be unverified. Learning trials repeat within agents.</p>
+        <p>Attempts: {data.attempt_summary?.valid ?? 0} valid · {data.attempt_summary?.unverified ?? 0} unverified · {data.attempt_summary?.invalid ?? 0} invalid · {data.attempt_summary?.interrupted ?? 0} interrupted</p>
+        {groups.length ? <div style={{ overflowX: "auto" }}>
+          <table><thead><tr><th>Experiment / source</th><th>Scenario</th><th>Controller / circuit</th><th>Condition / phase</th>
+            <th>Agents</th><th>Arrival denominator</th><th>Arrivals</th><th>Rate</th></tr></thead>
+            <tbody>{groups.map((s: J) => <tr key={JSON.stringify([s.experiment,s.source_type,s.scenario,s.controller,s.circuit,s.condition,s.phase])}>
+              <td>{s.experiment ?? "–"} / {s.source_type ?? "recorded"}</td><td>{s.scenario}</td>
+              <td>{s.controller}{s.circuit && s.circuit !== s.controller ? ` / ${s.circuit}` : ""}</td>
+              <td>{s.condition ?? "–"} / {s.phase ?? "–"}</td><td>{s.agents || "–"}</td>
+              <td>{s.n}</td><td>{s.success}</td><td>{s.rate != null ? `${Math.round(s.rate * 100)}%` : "–"}</td>
+            </tr>)}</tbody></table>
+        </div> : <p className="muted">No matching trial rows.</p>}
+        {!!data.trials?.length && <details><summary>Trial details ({data.trials.length} of {data.total ?? data.trials.length})</summary>
+          <table><thead><tr><th>Unit / trial</th><th>Outcome</th><th>Validity</th><th>Simulator seed</th></tr></thead>
+            <tbody>{data.trials.map((r: J) => <tr key={`${r.source_type}|${r.id}`}>
+              <td>{r.unit ?? "–"} / {r.trial ?? r.id}</td><td>{r.outcome}</td><td>{r.validity ?? "unverified"}</td>
+              <td>{r.metrics?.seed ?? "–"}</td></tr>)}</tbody></table>
+        </details>}
+      </>}
+    </section>
   );
 }
 

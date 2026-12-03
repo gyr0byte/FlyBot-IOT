@@ -16,6 +16,7 @@ from pathlib import Path
 from fastapi import FastAPI, Query
 
 from . import db
+from .trial_query import read_trials
 
 
 def _pct(values: list[float], p: float) -> float | None:
@@ -54,7 +55,7 @@ def create_app(db_path: str | Path) -> FastAPI:
     def health():
         c = con()
         try:
-            rows = {t: c.execute(f"SELECT COUNT(*) FROM {t}").fetchone()[0] for t in db.TABLES}
+            rows = {t: c.execute(f"SELECT COUNT(*) FROM {t}").fetchone()[0] for t in db.existing_tables(c)}
             last = c.execute("SELECT MAX(ts) FROM sensors").fetchone()[0]
         finally:
             c.close()
@@ -99,21 +100,19 @@ def create_app(db_path: str | Path) -> FastAPI:
                 "lag_max": max([r["lag"] or 0 for r in brain], default=None)}
 
     @app.get("/api/trials")
-    def trials(limit: int = Query(500, ge=1, le=10000)):
+    def trials(limit: int = Query(500, ge=1, le=10000), offset: int = Query(0, ge=0),
+               experiment: str | None = None, scenario: str | None = None, controller: str | None = None,
+               circuit: str | None = None, condition: str | None = None, phase: str | None = None,
+               source_type: str | None = None, validity: str | None = None):
+        filters = dict(experiment=experiment, scenario=scenario, controller=controller, circuit=circuit,
+                       condition=condition, phase=phase, source_type=source_type, validity=validity)
         c = con()
         try:
-            rows = [dict(r) for r in c.execute("SELECT * FROM trials ORDER BY start_ts DESC LIMIT ?", (limit,))]
+            with c:
+                c.execute("BEGIN")  # summary and details share one read snapshot under WAL
+                return read_trials(c, limit, offset, filters)
         finally:
             c.close()
-        summary: dict[str, dict] = {}
-        for r in rows:
-            key = f"{r['scenario']}|{r['controller']}"
-            s = summary.setdefault(key, {"scenario": r["scenario"], "controller": r["controller"], "n": 0, "success": 0})
-            s["n"] += 1
-            s["success"] += r["outcome"] in ("reached", "success", "yes")
-        for s in summary.values():
-            s["rate"] = round(s["success"] / s["n"], 3) if s["n"] else None
-        return {"trials": rows, "summary": list(summary.values())}
 
     @app.get("/api/timeline")
     def timeline(minutes: float = Query(60, gt=0, le=10080)):

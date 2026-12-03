@@ -24,6 +24,13 @@ Same-origin command POSTs use a five-topic allowlist and the revision 10 JSON Sc
 
 The drive pad samples at 10 Hz. The server accepts movement only with a live tab, recent sensors, current manual mode and a short-lived grant. It attaches the most recent sensor sequence and a 300 ms TTL. Stop or mode changes invalidate earlier grants, and movement requests are dropped under backpressure. A broker reconnect creates a new MQTT connection with no outgoing replay. HTTP 202 means the server submitted the command to MQTT. The edge still controls expiry, the watchdog, fallback and e-stop.
 
+The history page shows imported trial counts and descriptive arrival rates across all matching
+records. Use the filters to isolate an experiment, controller, condition, phase or validity state.
+The detail list shows a limited page of matching rows. Imported rows are ordered by ingestion time.
+Phase filters count attempts only when they contain a recorded row in that phase. Learning trials
+repeat within agents. See
+[offline trial import](../brain/README.md#import-simulator-trials-offline).
+
 ## Deployment
 
 For the planned systemd and Caddy setup, run a single Node process on a private or loopback port behind Caddy HTTPS. Set `DASHBOARD_ORIGIN` to the exact external HTTPS origin and use a protected server-side environment file. Proxy `/api/live` without response buffering or transformation and permit a long-lived response. Caddy recognizes `text/event-stream` and flushes it immediately. Keep the logger API private. The dashboard uses broker TCP, with `MQTT_USE_TLS=true` and `MQTT_TLS_PORT` available for a TLS broker hostname trusted by Node. It has no dependency on a public MQTT WebSocket listener. The existing listeners may serve other clients or diagnostics. Review dependencies before changing them. Rotate the dashboard MQTT password at rollout if the earlier browser-connected build was in use. [Next.js self-hosting](https://nextjs.org/docs/app/guides/self-hosting#streaming-and-suspense) · [Caddy streaming](https://caddyserver.com/docs/caddyfile/directives/reverse_proxy#streaming)

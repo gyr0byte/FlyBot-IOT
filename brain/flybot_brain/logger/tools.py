@@ -19,7 +19,7 @@ def export_csv(db_path: str | Path, out_dir: str | Path, since_s: float | None =
     con = db.connect_readonly(db_path)
     written = {}
     cutoff = None if since_s is None else time.time() - since_s
-    for table in db.TABLES:
+    for table in db.existing_tables(con):
         cols = [r[1] for r in con.execute(f"PRAGMA table_info({table})")]
         tcol = "ts" if "ts" in cols else "start_ts" if "start_ts" in cols else None
         sql = f"SELECT * FROM {table}"
@@ -56,7 +56,7 @@ def prune(db_path: str | Path, keep_days: float) -> dict[str, int]:
 
 def stats(db_path: str | Path) -> dict:
     con = db.connect_readonly(db_path)
-    out = {"rows": {t: con.execute(f"SELECT COUNT(*) FROM {t}").fetchone()[0] for t in db.TABLES},
+    out = {"rows": {t: con.execute(f"SELECT COUNT(*) FROM {t}").fetchone()[0] for t in db.existing_tables(con)},
            "reliability": [dict(r) for r in con.execute("SELECT * FROM reliability ORDER BY topic, sender")]}
     con.close()
     return out

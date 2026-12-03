@@ -48,14 +48,40 @@ CREATE TABLE IF NOT EXISTS trials (
     id INTEGER PRIMARY KEY, start_ts REAL NOT NULL, end_ts REAL, scenario TEXT, start_position TEXT,
     controller TEXT, outcome TEXT, notes TEXT);
 
+CREATE TABLE IF NOT EXISTS trial_runs (
+    experiment TEXT PRIMARY KEY, source_type TEXT NOT NULL, source_name TEXT NOT NULL,
+    source_commit TEXT, manifest_sha256 TEXT, manifest TEXT, source_sha256 TEXT,
+    archive_sha256 TEXT, imported_at REAL NOT NULL);
+
+CREATE TABLE IF NOT EXISTS trial_attempts (
+    id INTEGER PRIMARY KEY, experiment TEXT NOT NULL REFERENCES trial_runs(experiment),
+    unit TEXT NOT NULL, attempt INTEGER NOT NULL, validity TEXT NOT NULL
+        CHECK(validity IN ('valid','invalid','interrupted','unverified')),
+    scenario TEXT NOT NULL, controller TEXT, circuit TEXT, agent INTEGER, condition TEXT, brain_seed INTEGER,
+    fingerprint TEXT NOT NULL, files TEXT NOT NULL, reason TEXT, diagnostics TEXT NOT NULL,
+    UNIQUE(experiment, unit, attempt));
+CREATE INDEX IF NOT EXISTS trial_attempts_filters ON trial_attempts (scenario, controller, circuit, condition, validity);
+
+CREATE TABLE IF NOT EXISTS imported_trials (
+    id INTEGER PRIMARY KEY, attempt_id INTEGER NOT NULL REFERENCES trial_attempts(id),
+    trial INTEGER NOT NULL, phase TEXT, outcome TEXT NOT NULL, metrics TEXT NOT NULL,
+    UNIQUE(attempt_id, trial));
+
 CREATE TABLE IF NOT EXISTS reliability (
     topic TEXT NOT NULL, sender TEXT NOT NULL, received INTEGER NOT NULL, invalid INTEGER NOT NULL,
     lost INTEGER NOT NULL, duplicates INTEGER NOT NULL, updated_ts REAL NOT NULL,
     PRIMARY KEY (topic, sender));
 """
 
-TABLES = ["sensors", "events", "commands", "brain_state", "weights", "latency", "status", "trials", "reliability"]
-PERMANENT = {"events", "trials", "latency", "reliability", "status", "weights"}   # step 8.3: never pruned
+IMPORT_TABLES = ["trial_runs", "trial_attempts", "imported_trials"]
+TABLES = ["sensors", "events", "commands", "brain_state", "weights", "latency", "status", "trials", "reliability",
+          *IMPORT_TABLES]
+PERMANENT = {"events", "trials", "latency", "reliability", "status", "weights", *IMPORT_TABLES}
+
+
+def existing_tables(con: sqlite3.Connection) -> list[str]:
+    names = {row[0] for row in con.execute("SELECT name FROM sqlite_master WHERE type = 'table'")}
+    return [name for name in TABLES if name in names]
 
 
 def connect(path: str | Path) -> sqlite3.Connection:
@@ -63,6 +89,7 @@ def connect(path: str | Path) -> sqlite3.Connection:
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
     con = sqlite3.connect(path, check_same_thread=False)
+    con.execute("PRAGMA foreign_keys=ON")
     con.execute("PRAGMA journal_mode=WAL")
     con.execute("PRAGMA synchronous=NORMAL")
     con.executescript(SCHEMA)

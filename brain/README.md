@@ -136,6 +136,33 @@ and `/api/reliability`. The dashboard's server calls it; the browser never does.
 messages, 1,858 commands, 548 brain states, events, weights, status and latency, with 0 invalid and
 0 lost; the CSV export opened cleanly in pandas.
 
+### Import simulator trials offline
+
+From `brain/`, use a separate scratch database first. Pass `--db` before the subcommand.
+
+```powershell
+$env:TEMP = $env:TMP = (Resolve-Path ..\.tmp).Path
+$py = '.\.venv\Scripts\python.exe'
+$db = 'D:\path\history.db'
+& $py -B -m flybot_brain.logger --db $db import-trials 'D:\path\batch.csv' --experiment historical-batch-01 --dry-run
+& $py -B -m flybot_brain.logger --db $db import-trials 'D:\path\batch.csv' --experiment historical-batch-01
+& $py -B -m flybot_brain.logger --db $db import-trials 'D:\path\verified-results-directory' --dry-run
+& $py -B -m flybot_brain.logger --db $db import-trials 'D:\path\verified-results-directory'
+& $py -B -m flybot_brain.logger --db $db import-trials 'D:\path\flybot-results.zip' --verifier 'D:\FlyBot-Transfer\portable.py'
+```
+
+Use the original trusted transfer kit as the ZIP verifier. The importer verifies the archive in temporary storage and checks the approved formal manifest again. Use `--experiment` to name a commissioning directory. The default formal identity is `flywire-513c-v1`. Keep separate commissioning runs under distinct identities. Snapshot a stopped run before importing, since changed content under an existing identity is an integrity conflict. Repeat the same import to skip identical records. Exit 1 rejects a conflict or invalid input. Investigate the source before retrying. The importer keeps existing records. For invalid and interrupted attempts, circuit and controller identify the planned configuration. Legacy rows with reported timeout or message loss are invalid. Other legacy rows are labelled unverified.
+
+The additive migration creates run, attempt and imported-trial tables on first write. Back up an existing database before opening it for migration. SQLite's backup API produces a consistent snapshot even in WAL mode:
+
+```powershell
+$env:FLYBOT_BACKUP_FROM = $db
+$env:FLYBOT_BACKUP_TO = 'D:\path\history-before-import.db'
+& $py -B -c "import os,sqlite3; from pathlib import Path; target=Path(os.environ['FLYBOT_BACKUP_TO']); target.touch(exist_ok=False); a=sqlite3.connect(Path(os.environ['FLYBOT_BACKUP_FROM']).resolve().as_uri()+'?mode=ro',uri=True); b=sqlite3.connect(target); a.backup(b); b.close(); a.close()"
+```
+
+Open **History → Trial history** for descriptive filtered totals and limited trial details. Import time is separate from recorded time. Simulator CSVs have no absolute trial timestamps. The original formal analysis remains authoritative. Time-limited exports retain all import tables as provenance because imported trial times are unavailable.
+
 ## Telegram bot (Phase 10)
 
 A module of the brain program (`flybot_brain/bot/`) on its **own** MQTT connection as user `bot`
