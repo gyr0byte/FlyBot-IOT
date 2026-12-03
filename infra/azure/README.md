@@ -330,6 +330,42 @@ signature trust using the team's signer configuration. Serve one Next.js process
 session state and command ordering. Build secrets remain in /etc/flybot and the systemd
 credentials directory. The application is not run as the administrator.
 
+### Rehearse packaging before provisioning
+
+Use the staging scripts from the selected release's checkout. In a fresh scratch
+directory, extract the same allowlisted archive used by the production builder.
+The archive ships the contract Markdown and JSON Schemas alongside both consumers,
+and includes the designed circuit data. The optional FlyWire YAML is included to
+support a separately approved deployment of its generated runtime.
+Broker ACL installation, systemd unit installation and operator scripts use the
+verified checkout. The release carries the broker readiness helper used by systemd.
+
+```bash
+# Use a fresh, existing scratch directory on the permitted development volume.
+set -o pipefail
+bash infra/azure/archive-release.sh "$release_sha" | tar -xf - -C "$scratch_release"
+cd "$scratch_release"
+python3.12 -m venv .venv
+.venv/bin/python -IB -m pip install --only-binary=:all: -r brain/requirements.txt
+.venv/bin/python -IB infra/azure/check-release.py
+cd dashboard
+unset NODE_PATH NODE_OPTIONS
+export NEXT_TELEMETRY_DISABLED=1
+npm ci
+npm run typecheck
+npm run build
+```
+
+On Windows, use Git Bash for the archive command and the scratch venv's
+`.venv/Scripts/python.exe` in place of `.venv/bin/python`. Create the venv with
+the existing Python 3.12 interpreter. Use fresh dependencies, keep caches on D:,
+and leave the development checkout's environment files outside the scratch release.
+The checker runs in Python isolated mode, loads every schema and initializes the
+designed controller from files in the extracted release. Dashboard typechecking
+and build cover its direct JSON imports.
+
+### Stage and activate on Ubuntu
+
 ```bash
 git verify-commit "$release_sha"
 bash infra/azure/install-node.sh

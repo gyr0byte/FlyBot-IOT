@@ -111,6 +111,11 @@ The full historical and formal FlyWire comparisons were outside this verificatio
 - On Windows, Git Bash parsed all four shell scripts and the Bash examples. Caddy 2.6.2 validated and adapted the Caddyfile. Native Mosquitto 2.1.4 accepted the production options on test loopback endpoints, enforced the unchanged ACL and listener credential separation, rejected untrusted or mismatched TLS certificates, and retained an e-stop across process restart. SQLite passed an online WAL backup and quick check.
 - The focused brain, logger, bot and contract suite passed 251 tests. The existing Python environment passed dependency checks, public release metadata listed Linux wheels for the four locked native Python dependencies, and the dashboard passed typecheck and a Windows production build. Azure resources, actual Ubuntu units and filesystem permissions, public ACME/HTTPS and hardware acceptance remain Task 012B work.
 
+## Production release packaging correction (Task 012A.1)
+
+- The original archive included the Python packages and dashboard but omitted the shared contract Markdown and schemas. The staging and rehearsal commands now share an explicit allowlist containing those resources and the designed circuit. Generated FlyWire data, development tests, credentials and local state stay outside the archive.
+- A fresh Windows scratch extraction on D: initialized all 15 MQTT schemas and the designed brain. The release checker rejected the original layout and an extraction with a command schema missing. The dashboard was typechecked and built using its own fresh lockfile dependencies from the extracted archive. Ubuntu service activation, permissions and deployment remain to be exercised in Task 012B.
+
 ## Discrepancies, risks and remaining dependencies
 
 - The original plan calls for Docker and production Compose. The current deployment uses native Mosquitto, Caddy and systemd. Production service and configuration templates are in [infra/azure](../infra/azure/README.md).
