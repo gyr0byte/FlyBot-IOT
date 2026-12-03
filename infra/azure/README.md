@@ -1,11 +1,13 @@
 # FlyBot on an Azure Ubuntu VM
 
-This is the Task 012A deployment plan. Execute the provisioning and production commands
-only in Task 012B after approval. The target is one Ubuntu Server 24.04 LTS x86-64 VM.
-Use the designed neural circuit first. The brain embeds the SQLite writer and the optional
-Telegram poller. A separate FastAPI service reads SQLite on loopback, and one Next.js process
-proxies history and serves authenticated control and SSE. Caddy is the public web entry point.
-Mosquitto serves local peers on loopback and the ESP32 on TLS.
+Task 012B commissioned the [production release and recovery checks](../../docs/azure-commissioning.md)
+on Ubuntu Server 24.04 LTS x86-64. The operator left the VM deallocated and external
+MQTT blocked. Use this runbook for an approved restart, maintenance or repeat deployment.
+
+The brain uses the designed neural circuit and embeds the SQLite writer and the optional
+Telegram poller. A separate FastAPI service reads SQLite on loopback. One Next.js process
+proxies history and serves authenticated control and SSE through Caddy. Mosquitto serves
+local peers on loopback and has a separate ESP32 TLS listener.
 
 ## Size and cost
 
@@ -25,15 +27,16 @@ memory. Keep at least the active and prior build with their virtual environments
 
 The repository's measured hybrid benchmark ran on a Windows i7-8750H laptop. It measured
 4.25 ms median and 5.72 ms p99 per 50 ms tick over 600 ticks, with a 58.9 MiB process peak
-working set. This benchmark excludes broker latency, the logger, Next.js and Caddy. The
-deployment has no measured VM RSS, production IOPS, build peak or end-to-end control latency.
+working set. This benchmark excludes broker latency, the logger, Next.js and Caddy.
+Task 012B records [VM utilization and same-VM simulator results](../../docs/azure-commissioning.md#cloud-digital-twin).
+Production IOPS, build peak memory and physical ESP32 latency remain unmeasured.
 At 20 sensor messages/s the logger can see 1.73 million sensor rows per day before commands,
 brain state or indexes. Monitor database size, disk free space and retention on real data.
 The existing seven-day raw-data prune runs on brain startup. For long uptimes, schedule
 operator-reviewed pruning using the existing logger CLI during a maintenance window.
 [FlyWire benchmark](../../analysis/flywire/RUNTIME.md#runtime-verification)
 
-## 012B portal and network preparation
+## Portal and network preparation for a repeat deployment
 
 1. In **Subscriptions**, confirm that the intended subscription is active, that you can
    create the resources, and that the region has quota for the selected VM family. In
@@ -52,22 +55,24 @@ operator-reviewed pruning using the existing logger CLI during a maintenance win
 3. Associate a **Standard static IPv4** with the NIC and an NSG with the NIC or subnet.
    Use it as the explicit outbound method for this single-VM design and confirm egress
    to apt, Node.js, package registries, ACME and Telegram, plus DNS and time sync.
-   Create DNS **A** records for the dashboard and MQTT hostnames after provisioning is
-   approved. Publish AAAA records only if IPv6 has been deliberately configured and tested.
+   The commissioned dashboard used the Azure-provided DNS hostname. For custom hostnames,
+   create DNS **A** records after provisioning is approved. Publish AAAA records only if
+   IPv6 has been deliberately configured and tested.
    Use a broker hostname of at most 63 bytes for the firmware.
    [Public IP settings](https://learn.microsoft.com/azure/virtual-network/ip-services/virtual-network-public-ip-address) ·
    [Azure outbound access](https://learn.microsoft.com/azure/virtual-network/ip-services/default-outbound-access)
 4. Initially allow only TCP 22 from the administrator's public IP (typically /32). Verify
    the VM's SSH host key using a trusted out-of-band source before accepting it on the client.
    Check key login in a second session before changing firewall or SSH settings. Keep
-   password SSH disabled. Open web and MQTT ports only after local checks and TLS setup.
+   password SSH disabled. Open web access after local checks and TLS setup. Treat external
+   MQTT as a separate hardware commissioning step.
 
 | Inbound | Listener | Allow from |
 | --- | --- | --- |
 | TCP 22 | SSH administration | Administrator IP or management CIDR |
 | TCP 80 | Caddy redirect and ACME HTTP challenge | Internet if using public HTTPS |
 | TCP 443 | Caddy HTTPS dashboard and SSE | Internet, or approved clients if the certificate challenge still works |
-| TCP 8883 | Mosquitto TLS | ESP32 egress CIDR where stable, otherwise authorized networks with unique credentials |
+| TCP 8883 | Mosquitto TLS | Blocked externally on the commissioned VM. Only open for an approved hardware test and restrict to the authorized ESP32 network |
 | None | 1883 on 127.0.0.1, 3000 on 127.0.0.1, 8000 on 127.0.0.1 | Host-local only |
 
 No MQTT WebSocket listener is needed. The Caddy admin socket is local and access-controlled.
@@ -75,17 +80,15 @@ Mirror the NSG restrictions in Ubuntu UFW. Replace the example CIDRs and keep an
 
 ```bash
 admin_cidr=192.0.2.10/32
-esp32_cidr=192.0.2.40/32
 sudo ufw default deny incoming
 sudo ufw default allow outgoing
 sudo ufw allow from "$admin_cidr" to any port 22 proto tcp
 sudo ufw enable
 sudo ufw status verbose
 
-# Add these after local configuration checks. Mirror them in the Azure NSG.
+# Add web access after local configuration checks. Mirror the rules in the Azure NSG.
 sudo ufw allow 80/tcp
 sudo ufw allow 443/tcp
-sudo ufw allow from "$esp32_cidr" to any port 8883 proto tcp
 ```
 
 5. For the recommended VM, create and attach a managed SSD for /var/lib/flybot through
@@ -490,16 +493,12 @@ and benchmark on the VM before enabling it. Do not accept hybrid snapshots in th
 directory. The frozen comparative package, circuit policy and results are separate.
 [FlyWire runtime, provenance and verification](../../analysis/flywire/RUNTIME.md)
 
-## 012B execution gate
+## Resume the commissioned VM
 
-- Approve the subscription, region, quota, budget, VM, persistent disk, DNS names and permitted
-  SSH/ESP32 source networks.
-- Require verified SSH, release signing trust, secrets for each role, a public HTTPS hostname,
-  and a server key/certificate and trusted public CA root for ESP32 MQTT. Confirm certificate
-  renewal ownership. Keep Telegram optional.
-- Verify Ubuntu packages and Linux binary wheels, systemd units and permissions, Next production
-  build, Caddy config, NSG/UFW and the certificate chain. Exercise backup and restore before
-  physical control.
-- Confirm authorized telemetry, secure login/SSE, private history, retained e-stop across
-  restart and supervised ESP32 certificate rejection tests with motors isolated before
-  operating the robot. Record resource usage, costs and rollback SHA.
+After a separately authorized startup, keep the robot disconnected and TCP 8883 blocked.
+Check the active release, all five systemd units, public HTTPS and authentication, and
+historical sensor records. Read the retained mode from a fresh authorized subscriber and
+confirm the original e-stop before allowing hardware connectivity. Recovery after a broker
+restart was observed in Task 012B. Automatic startup after Azure deallocation is still open.
+Follow the [Task 013 safety gates](../../docs/azure-commissioning.md#task-013-handoff) before
+opening external MQTT or energizing the motors.

@@ -12,16 +12,16 @@ Repository attributes specify LF for text and CRLF for Windows scripts. The chec
 
 | Component | Implemented architecture and evidence |
 | --- | --- |
-| Messaging | Native Windows Mosquitto with authenticated MQTT and WebSocket listeners, role ACLs and separate loopback/LAN configs. The [revision 10 contract](message-contract.md) and [Draft 2020-12 schemas](schemas/) define topics, validation, sequencing, clocks and timing. The shared Python validator is in [`contract/`](../contract/). |
+| Messaging | Native Mosquitto with authenticated MQTT and role ACLs. Windows has loopback and LAN configurations. Azure uses loopback MQTT and a configured ESP32 TLS listener with external access blocked. The [revision 10 contract](message-contract.md) and [Draft 2020-12 schemas](schemas/) define topics, validation, sequencing, clocks and timing. The shared Python validator is in [`contract/`](../contract/). |
 | Edge | ESP32 C++ under PlatformIO, Arduino-ESP32, FreeRTOS and ESP-IDF `esp-mqtt`. TB6612FNG motor driver, dual MQ-3 channels, ultrasonic ranger, light and battery sensing. Local obstacle stop, looming escape, habituation, command TTL, 500 ms command watchdog and fallback run without a cloud round trip. See [firmware](../firmware/README.md), [`tasks.cpp`](../firmware/src/tasks.cpp) and the [pin map](pin-map.md). |
 | Digital twin | Python, Paho MQTT, seeded YAML scenarios, pygame view, real-time and lockstep modes, CSV batch tools. It uses the robot's MQTT messages and mirrors edge logic. See [simulator](../sim/README.md), [`runner.py`](../sim/flybot_sim/runner.py) and [`edge.py`](../sim/flybot_sim/edge.py). |
 | Brain, logging and bot | One Python project with a sensor-clocked controller, rule-based baseline, NumPy LIF engine and data-driven circuits. The mushroom-body model uses dopamine-gated synaptic depression. The logger writes SQLite and serves a loopback FastAPI read API. Telegram long-polls and uses its own MQTT role. See [brain](../brain/README.md), [`__main__.py`](../brain/flybot_brain/__main__.py), [`logger/`](../brain/flybot_brain/logger/) and [`bot/`](../brain/flybot_brain/bot/). |
 | Dashboard | Next.js 16, React and TypeScript with session login. The Node server connects to MQTT, streams live telemetry over authenticated SSE and validates HTTP command requests. Server routes proxy historical reads to FastAPI. See [dashboard](../dashboard/README.md) and [`dashboard/app/`](../dashboard/app/). |
-| Analysis and deployment | [Offline Brian2 scripts](../analysis/README.md) compare neural firing rates. [Local launch and broker configuration](../infra/README.md) are implemented. Azure Ubuntu with systemd is the deployment plan. |
+| Analysis and deployment | [Offline Brian2 scripts](../analysis/README.md) compare neural firing rates. The native Ubuntu systemd stack was deployed and commissioned on Azure. See the [acceptance report](azure-commissioning.md) and [deployment runbook](../infra/azure/README.md). |
 
 ## Phase status
 
-Testing below refers to recorded repository evidence unless stated otherwise. No physical robot or production verification was found. The current availability of the board and components is unknown.
+Testing below refers to recorded repository evidence. The Azure acceptance report identifies the operator-reported production observations. Physical robot commissioning remains pending, and hardware availability still needs confirmation.
 
 | Phase | Implementation and verification |
 | --- | --- |
@@ -31,15 +31,15 @@ Testing below refers to recorded repository evidence unless stated otherwise. No
 | 3 · Digital twin | Interactive and headless simulation, mirrored edge safety and lockstep implemented. Local unit and real-broker simulation tests are recorded in the [simulator README](../sim/README.md) and [firmware summary](firmware-summary.md). |
 | 4 · Baseline | Brain entry point, sensor-clocked control, stale-input handling and rule-based controller implemented. Unit tests and local MQTT simulator batches are documented in the [brain README](../brain/README.md). |
 | 5.1–5.12 · Neural controller | Designed circuit and LIF engine, receptor and antennal-lobe layers, steering, mushroom body and dopamine learning, hunger/fear, edge habituation, sleep, lesions, explanations and persistence implemented. Tests, simulation runs and an offline Brian2 comparison are documented in the [brain](../brain/README.md), [simulator](../sim/README.md) and [analysis](../analysis/README.md) READMEs. |
-| 5.13 · FlyWire | 5.13A structurally validated. 5.13B implements an opt-in hybrid. The Phase 5.13C protocol and runner are ready for review. Formal comparative evaluation awaits approval. The default neural path uses designed connectivity. |
+| 5.13 · FlyWire | 5.13A structurally validated. 5.13B implements an opt-in hybrid. Formal-result ingestion and statistical analysis for Phase 5.13C remain pending. The default neural path uses designed connectivity. |
 | 6 · Firmware | Implemented and historically built for `esp32dev`. The [firmware summary](firmware-summary.md) records 32 passing native tests, Python/C++ edge parity over 100,040 control steps and strict message cross-checks. Flash, electrical, sensor and motor calibration, physical reflex latency, Wi-Fi and TLS remain unverified on hardware. |
 | 7 · Robot integration | Pending physical bring-up and calibration. The [checklist](hardware-bringup.md) is the verification route for laptop MQTT, safety and initial trials. |
 | 8 · Logger and API | SQLite, reliability counters, retention, CSV export and FastAPI endpoints implemented. The offline trial importer validates simulator CSVs and Phase 5.13C artifacts, including returned ZIPs verified by the transfer kit. |
 | 9 · Dashboard | Login, live views, charts, controls and history implemented. Historical typecheck, build and 45/45 integrated checks with headless Chromium are recorded in the [overnight summary](overnight-summary.md). The browser smoke covered about one minute of live operation. |
 | 10 · Telegram | Private-chat controls and alerts verified with FakeTelegram, the neural brain, the simulator and native Mosquitto. Real Telegram acceptance is pending. See the [setup and manual checks](../brain/README.md#telegram-bot-phase-10). |
-| 11 · Azure | Native infrastructure prepared under [infra/azure](../infra/azure/README.md). Task 012B covers provisioning and cloud acceptance. |
+| 11 · Azure | [Task 012B closed](azure-commissioning.md). The cloud stack passed the reported security, digital-twin and SQLite recovery checks. The VM was deallocated and external MQTT remains blocked. |
 | 12 · Evaluation | Simulator experiment tooling, offline neural analysis and trial ingestion exist. Live trial recording, evaluation notebooks and physical trials remain pending. |
-| 13 · Hardening and demo | Local test and bring-up preparation exists. Full soak, failure drills, demo rehearsal and backup evidence remain pending. |
+| 13 · Hardening and demo | Local test and bring-up preparation exists. Azure SQLite backup and isolated recovery passed. Fresh-VM recovery, full soak, failure drills and demo rehearsal remain pending. |
 
 ## Phase 5.13 FlyWire evidence
 
@@ -109,17 +109,21 @@ The full historical and formal FlyWire comparisons were outside this verificatio
 
 - [Task 012A deployment files](../infra/azure/README.md) define an Ubuntu 24.04 x86-64 host, pinned Node 24.23.0, protected systemd credentials, a loopback-only dashboard and history API, and a TLS-only external ESP32 MQTT listener. The designed neural controller is the default. Application release switches leave SQLite, snapshots and Mosquitto's retained state on persistent storage.
 - On Windows, Git Bash parsed all four shell scripts and the Bash examples. Caddy 2.6.2 validated and adapted the Caddyfile. Native Mosquitto 2.1.4 accepted the production options on test loopback endpoints, enforced the unchanged ACL and listener credential separation, rejected untrusted or mismatched TLS certificates, and retained an e-stop across process restart. SQLite passed an online WAL backup and quick check.
-- The focused brain, logger, bot and contract suite passed 251 tests. The existing Python environment passed dependency checks, public release metadata listed Linux wheels for the four locked native Python dependencies, and the dashboard passed typecheck and a Windows production build. Azure resources, actual Ubuntu units and filesystem permissions, public ACME/HTTPS and hardware acceptance remain Task 012B work.
+- The focused brain, logger, bot and contract suite passed 251 tests. The existing Python environment passed dependency checks, public release metadata listed Linux wheels for the four locked native Python dependencies, and the dashboard passed typecheck and a Windows production build. These were Task 012A local checks.
 
 ## Production release packaging correction (Task 012A.1)
 
 - The original archive included the Python packages and dashboard but omitted the shared contract Markdown and schemas. The staging and rehearsal commands now share an explicit allowlist containing those resources and the designed circuit. Generated FlyWire data, development tests, credentials and local state stay outside the archive.
-- A fresh Windows scratch extraction on D: initialized all 15 MQTT schemas and the designed brain. The release checker rejected the original layout and an extraction with a command schema missing. The dashboard was typechecked and built using its own fresh lockfile dependencies from the extracted archive. Ubuntu service activation, permissions and deployment remain to be exercised in Task 012B.
+- A fresh Windows scratch extraction on D: initialized all 15 MQTT schemas and the designed brain. The release checker rejected the original layout and an extraction with a command schema missing. The dashboard was typechecked and built using its own fresh lockfile dependencies from the extracted archive.
+
+## Azure production commissioning (Task 012B)
+
+On 2026-12-03 the operator commissioned signed release `64012dafd5bf16c8898f434661cddb9a93edbff9`. The [acceptance report](azure-commissioning.md) records nine MQTT authentication cases, targeted publish denials, public HTTPS and dashboard login, one same-VM digital-twin run, and a 12-table isolated SQLite restore with matching row counts. All five services recovered after a service restart, with the broker retaining the original e-stop. The operator verified the encrypted off-VM backups and deallocated the VM. Automatic recovery from deallocation and external ESP32 TLS remain open.
 
 ## Discrepancies, risks and remaining dependencies
 
 - The original plan calls for Docker and production Compose. The current deployment uses native Mosquitto, Caddy and systemd. Production service and configuration templates are in [infra/azure](../infra/azure/README.md).
-- The previous dashboard returned its broker credentials to browsers. MQTT now belongs to the Node server, and browsers use session-authenticated SSE and bounded same-origin commands. Azure still needs HTTPS, verified listener and firewall settings, and a protected logger API. The dashboard's process-local sessions and command ordering require one Node process. See [dashboard deployment](../dashboard/README.md#deployment) and [contract security](message-contract.md#9-security-notes).
+- The previous dashboard returned its broker credentials to browsers. MQTT now belongs to the Node server, and browsers use session-authenticated SSE and bounded same-origin commands. Azure commissioning verified HTTPS and authenticated dashboard and history access. The dashboard's process-local sessions and command ordering require one Node process. See [dashboard deployment](../dashboard/README.md#deployment) and [contract security](message-contract.md#9-security-notes).
 - Loopback Mosquitto, Chromium and the real-time simulator passed 56 dashboard checks. The simulator received 21 of 21 manual samples at a median interval of 100 ms. Browser dispatch to simulator receipt was 7 ms median and 9 ms maximum. Browser loss left the edge to expire the last command at its 300 ms TTL. Separate checks verified broker recovery without replay and rendered both retained 2,597-cell FlyWire weight arrays. These timings are local simulation evidence.
 - The single forward ranger limits side coverage and can produce corner-triggered escapes. The hardware checklist calls out MQ-3 directionality, motor trim, ADC calibration, real reflex timing and watchdog/reconnect tests. No bench, physical latency or battery figures are available as verified results. A [historical broker timing test](firmware-summary.md#test-results) failed once while suites ran concurrently and passed in isolation.
 - `brain/weights` needs receiver-side length checks against `n`. [Offline imports](../brain/README.md#import-simulator-trials-offline) distinguish historical, commissioning and formal records and exclude invalid attempts from descriptive arrival rates. Physical trial recording is pending.
@@ -127,7 +131,7 @@ The full historical and formal FlyWire comparisons were outside this verificatio
 
 ## Next work in dependency order
 
-1. Confirm hardware availability and execute the [initial bench bring-up](hardware-bringup.md), starting with safe power, flash and sensor/motor checks. This is the immediate priority because physical safety, calibration and Phase 7 integration depend on it.
-2. Verify local robot MQTT, fallback and reconnection, then record calibrated robot trials. In parallel, Phase 5.13C can compare the designed and FlyWire-derived controllers under an approved awake protocol.
-3. Verify Telegram against a real account and close deployment prerequisites. Provision the approved Azure/systemd layout, validate TLS and ACLs, and verify end-to-end connections before remote trials.
-4. Run physical baseline/neural comparisons and reliability evaluation under the agreed methods, then finish soak testing, failure drills and the demonstration.
+1. Follow the [Task 013 handoff](azure-commissioning.md#task-013-handoff) and the [initial bench bring-up](hardware-bringup.md). Confirm hardware availability, start with motor power isolated, and verify power, flash, sensors and local MQTT before advancing.
+2. During a separately authorized VM startup, verify automatic recovery and retained e-stop before allowing external ESP32 TLS. Verify certificate rejection, then exercise physical watchdog, fallback and movement safety before calibrated trials.
+3. Verify live Telegram, complete the dependency security review, and rehearse neural snapshot, broker and fresh-VM recovery.
+4. Ingest formal results and run the predeclared analysis, reevaluate historical sleep findings where applicable, and finish the research documentation, soak testing and demo rehearsal.
