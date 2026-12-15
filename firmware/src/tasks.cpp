@@ -8,6 +8,7 @@
 #include "actuator_gate.h"
 #include "config.h"
 #include "hw.h"
+#include "settings.h"
 #include "py_compat.h"
 #include "sensing.h"
 
@@ -20,16 +21,27 @@ portMUX_TYPE g_lock = portMUX_INITIALIZER_UNLOCKED;
 Shared g_shared;
 QueueHandle_t g_in = nullptr;
 QueueHandle_t g_out = nullptr;
-volatile bool g_status_request = true;
+std::atomic<bool> g_status_request = true;
 uint32_t g_bid = 1;
 EdgeConfig g_cfg;
 RttWindow g_rtt(RTT_WINDOW_MS), g_crtt(RTT_WINDOW_MS);
 SentLog g_sent, g_pings;
-volatile bool g_freeze = false;
+std::atomic<bool> g_freeze = false;
 
 namespace {
 constexpr int kInputDepth = 64;
 ActuatorGate gate;
+Startup startup;
+Sample latest{};
+bool pending = false;
+int64_t context_since = 0;
+
+void inhibit() {
+    hw::motor_standby(false);
+    g_shared.output.enable(false);
+    g_sent = SentLog{};
+    pending = false;
+}
 StreamTracker mode_streams;
 bool battery_seen = false, battery_inhibited = false;
 }
@@ -49,20 +61,60 @@ const char* reset_reason() {
     }
 }
 
-bool post(const Input& in) { return g_in && xQueueSend(g_in, &in, 0) == pdTRUE; }
-bool post(const Outgoing& out) { return g_out && xQueueSend(g_out, &out, 0) == pdTRUE; }
+void register_task() {
+    const bool ok = esp_task_wdt_add(nullptr) == ESP_OK;
+    portENTER_CRITICAL(&g_lock);
+    startup.record(ok);
+    ++startup.registered;
+    portEXIT_CRITICAL(&g_lock);
+    for (;;) {
+        portENTER_CRITICAL(&g_lock);
+        bool fail = startup.failed, ready = startup.ready();
+        portEXIT_CRITICAL(&g_lock);
+        if (fail) {
+            request_portal();
+            vTaskSuspend(nullptr);
+            continue;
+        }
+        if (ready) return;
+        vTaskDelay(1);
+    }
+}
+
+void feed_watchdog() {
+    if (esp_task_wdt_reset() != ESP_OK) request_portal();
+}
+
+bool post(const Input& in) {
+    if (g_in && xQueueSend(g_in, &in, 0) == pdTRUE) return true;
+    portENTER_CRITICAL(&g_lock);
+    ++g_shared.input_drops;
+    portEXIT_CRITICAL(&g_lock);
+    return false;
+}
+
+void drop_output() {
+    portENTER_CRITICAL(&g_lock);
+    ++g_shared.output_drops;
+    portEXIT_CRITICAL(&g_lock);
+}
+bool post(const Outgoing& out) {
+    if (g_out && xQueueSend(g_out, &out, 0) == pdTRUE) return true;
+    drop_output();
+    return false;
+}
 
 void latch_stop() {
     portENTER_CRITICAL(&g_lock);
     gate.select_mode(Mode::Estop);
-    hw::motor_standby(false);
+    inhibit();
     portEXIT_CRITICAL(&g_lock);
 }
 
 void request_calibration() {
     portENTER_CRITICAL(&g_lock);
     gate.start_calibration();
-    hw::motor_standby(false);
+    inhibit();
     portEXIT_CRITICAL(&g_lock);
 }
 
@@ -70,7 +122,7 @@ void request_portal() {
     portENTER_CRITICAL(&g_lock);
     if (!gate.portal) {
         gate.enter_portal();
-        hw::motor_standby(false);
+        inhibit();
         g_shared.portal = true;
     }
     portEXIT_CRITICAL(&g_lock);
@@ -86,15 +138,29 @@ bool portal_requested() {
 void set_link(bool up, FallbackWhy why) {
     portENTER_CRITICAL(&g_lock);
     if (gate.set_link(up, why)) {
-        g_sent = SentLog{};
-        hw::motor_standby(false);
+        inhibit();
     }
     portEXIT_CRITICAL(&g_lock);
 }
 
-void receive_mode(const CmdMode& msg, int64_t now, bool retained, bool subscription_pending) {
+bool take_sample(Sample& sample) {
     portENTER_CRITICAL(&g_lock);
-    if (gate.receive_mode(msg, now, retained, mode_streams, subscription_pending)) hw::motor_standby(false);
+    bool send = pending && gate.connected &&
+                fresh_telemetry(latest.generation, gate.generation, now_ms() - latest.at, SENSORS_PERIOD_MS);
+    if (send) {
+        sample = latest;
+        g_sent.sent(sample.seq, sample.at);
+    } else if (pending) ++g_shared.telemetry_drops;
+    pending = false;
+    portEXIT_CRITICAL(&g_lock);
+    return send;
+}
+
+void receive_mode(const CmdMode& msg, int64_t now, bool retained) {
+    portENTER_CRITICAL(&g_lock);
+    auto at = g_sent.lookup(msg.rs);
+    bool current = current_frame(g_bid, msg.bid, at, now, g_cfg.watchdog_ms) && *at > context_since;
+    if (gate.receive_mode(msg, now, retained, mode_streams, current)) inhibit();
     portEXIT_CRITICAL(&g_lock);
 }
 
@@ -106,7 +172,15 @@ void receive_command(Input in) {
     if (accept && motion) {
         auto rs = in.kind == Input::Motor ? in.motor.rs : in.manual.rs;
         auto sent = g_sent.lookup(rs);
-        accept = sent && in.received >= *sent && in.received - *sent <= g_cfg.watchdog_ms;
+        bool motor = in.kind == Input::Motor;
+        auto bid = motor ? in.motor.bid : in.manual.bid;
+        accept = current_frame(g_bid, bid, sent, in.received, g_cfg.watchdog_ms) && *sent > context_since;
+        bool zero = motor ? !in.motor.l && !in.motor.r : !in.manual.l && !in.manual.r;
+        if (!accept && zero && gate.mode == (motor ? Mode::Auto : Mode::Manual)) {
+            ++gate.generation;
+            ++gate.cancel_revision;
+            inhibit();
+        }
         if (accept) {
             in.sensor_at = *sent;
             if (in.kind == Input::Motor && g_sent.answered(rs))
@@ -142,14 +216,17 @@ void apply(Edge& e, const Input& in, int64_t now) {
 }
 
 bool output_allowed(const Edge& edge, const ActuatorGate& processed) {
-    return gate.permits(processed.generation) && battery_seen && !battery_inhibited &&
+#ifdef FLYBOT_PRODUCTION
+    if (!clock_ready()) return false;
+#endif
+    return startup.ready() && gate.permits(processed.generation) && battery_seen && !battery_inhibited &&
            edge.motion_allowed(now_ms());
 }
 
 }  // namespace
 
 void reflex_task(void*) {
-    esp_task_wdt_add(nullptr);
+    register_task();
     static Edge edge(g_cfg, rand01);
     static DistanceFilter dist(g_cfg);
     TickType_t wake = xTaskGetTickCount();
@@ -177,6 +254,7 @@ void reflex_task(void*) {
         portEXIT_CRITICAL(&g_lock);
         if (current.generation != processed.generation) {
             edge.invalidate_motion(now);
+            if (current.cancel_revision != processed.cancel_revision) edge.cancel_drive(now);
             if (current.stop_revision != processed.stop_revision)
                 edge.on_authorized_mode(Mode::Estop, now);
             if (current.link_revision != processed.link_revision) {
@@ -192,10 +270,9 @@ void reflex_task(void*) {
         if (has_voltage) edge.on_battery(volts, now);
 
         Input in;
-        for (int i = 0; i < kInputDepth && xQueueReceive(g_in, &in, 0) == pdTRUE; ++i) {
-            if (in.generation != processed.generation) continue;
-            apply(edge, in, now);
-        }
+        drain_inputs([&] { return xQueueReceive(g_in, &in, 0) == pdTRUE; }, [&] {
+            if (in.generation == processed.generation) apply(edge, in, now);
+        });
 
         Opt<double> raw;
         int64_t echo_end = 0;
@@ -214,21 +291,25 @@ void reflex_task(void*) {
         Wheels w = edge.update(now);
         portENTER_CRITICAL(&g_lock);
         bool enable = (w.l != 0.0 || w.r != 0.0) && output_allowed(edge, processed);
-        if (!enable) hw::motor_standby(false);
+        if (!enable) { hw::motor_standby(false); g_shared.output.enable(false); }
         portEXIT_CRITICAL(&g_lock);
-        hw::motor_pwm(enable ? w : Wheels{0, 0});
+        Wheels pwm = hw::motor_pwm(enable ? w : Wheels{0, 0});
         portENTER_CRITICAL(&g_lock);
         enable = enable && output_allowed(edge, processed);
         hw::motor_standby(enable);
+        context_since = edge.command_context_since();
+        auto& output = g_shared.output;
+        output.demand = edge.demand;
+        output.mixed = w;
+        output.pwm = pwm;
+        output.enable(enable);
         portEXIT_CRITICAL(&g_lock);
-        if (!enable) w = {0, 0};
         int64_t motors_us = esp_timer_get_time();
 
         EdgeEvent ev;
         while (edge.pop_event(ev)) {
             if (ev.type == EventType::Escape && ev.has_lat) {
-                // Measured on the robot: from the end of the echo that completed the detection to the
-                // motor outputs being set (plan 6.6). The edge's own value is in whole milliseconds.
+                // Software timing ends after the standby decision, even under inhibition.
                 ev.lat = py_round((motors_us - last_echo_end_us) / 1000.0, 1);
                 last_lat = ev.lat;
                 ++escapes;
@@ -255,7 +336,6 @@ void reflex_task(void*) {
         g_shared.battery_cut = edge.battery_cut;
         g_shared.dist_raw = edge.valid_range(now) ? raw_last : none;
         g_shared.dist = edge.valid_range(now) ? filt_last : none;
-        g_shared.out = w;
         g_shared.loops = loops;
         g_shared.loop_max_us = loop_max;
         g_shared.period_max_us = period_max;
@@ -264,14 +344,14 @@ void reflex_task(void*) {
         g_shared.last_lat_ms = last_lat;
         portEXIT_CRITICAL(&g_lock);
 
-        if (!g_freeze) esp_task_wdt_reset();
+        if (!g_freeze) feed_watchdog();
     }
 }
 
 // ============================================================================ sensor task
 
 void sensor_task(void*) {
-    esp_task_wdt_add(nullptr);
+    register_task();
     static OdourChannel odour0(g_cfg), odour1(g_cfg);
     OdourChannel* odour[2] = {&odour0, &odour1};
     static BatteryMonitor battery(g_cfg);
@@ -297,12 +377,12 @@ void sensor_task(void*) {
 
         Opt<double> d;
         portENTER_CRITICAL(&g_lock);
-        if (ready) gate.finish_calibration(calibration);
+        if (ready && gate.finish_calibration(calibration)) inhibit();
         if (gate.calibrating) ol = orr = none;
         battery_seen = true;
         if (bat < g_cfg.battery_cutoff_v) {
             battery_inhibited = true;
-            hw::motor_standby(false);
+            inhibit();
         }
         g_shared.ol = ol;
         g_shared.orr = orr;
@@ -314,31 +394,27 @@ void sensor_task(void*) {
         g_shared.baseline[1] = odour1.baseline().value_or(0.0);
         g_shared.odour_ready = !gate.calibrating;
         d = g_shared.dist;
+        const auto generation = gate.generation;
         portEXIT_CRITICAL(&g_lock);
 
         if (mqtt_connected()) {
-            char buf[msg::kMaxPayload];
-            msg::Header h{seq.peek(msg::Out::Sensors), now, g_bid};
-            size_t n = msg::build_sensors(buf, sizeof buf, h, ol, orr, d, lt, bat);
+            Sample sample{generation, now, seq.next(msg::Out::Sensors)};
+            msg::Header h{sample.seq, now, g_bid};
+            sample.len = msg::build_sensors(sample.payload, sizeof sample.payload, h, ol, orr, d, lt, bat);
             portENTER_CRITICAL(&g_lock);
-            g_sent.sent(h.seq, now);
+            if (pending) ++g_shared.telemetry_drops;
+            latest = sample;
+            pending = sample.len != 0;
             portEXIT_CRITICAL(&g_lock);
-            if (publish_now("sensors", buf, n, 0, false)) {
-                seq.next(msg::Out::Sensors);
-            } else {
-                portENTER_CRITICAL(&g_lock);
-                g_sent.forget(h.seq);
-                portEXIT_CRITICAL(&g_lock);
-            }
         }
-        esp_task_wdt_reset();
+        feed_watchdog();
     }
 }
 
 // ============================================================================ UI task
 
 void ui_task(void*) {
-    esp_task_wdt_add(nullptr);
+    register_task();
     Debouncer reward(BUTTON_DEBOUNCE_MS), punish(BUTTON_DEBOUNCE_MS);
     Buzzer buzzer;
     buzzer.play(Tune::Boot, now_ms());
@@ -399,7 +475,7 @@ void ui_task(void*) {
         bool on = s.mqtt_up ? true : s.wifi_up ? (now % 1000) < 500 : (now % 250) < 125;
         hw::status_led(s.portal ? (now % 1000) < 100 || ((now % 1000) > 200 && (now % 1000) < 300) : on);
         hw::tone(buzzer.freq(now));
-        esp_task_wdt_reset();
+        feed_watchdog();
         vTaskDelay(pdMS_TO_TICKS(20));
     }
 }
@@ -409,15 +485,16 @@ void ui_task(void*) {
 void start_tasks() {
     g_in = xQueueCreate(kInputDepth, sizeof(Input));
     g_out = xQueueCreate(32, sizeof(Outgoing));
-    if (!g_in || !g_out) {
-        Serial.println("[startup] task queue allocation failed; motors remain in standby");
-        return;
-    }
-    // core 1: the robot; core 0: the radio (Wi-Fi, lwIP and esp-mqtt run there too)
-    xTaskCreatePinnedToCore(reflex_task, "reflex", 6144, nullptr, configMAX_PRIORITIES - 2, nullptr, 1);
-    xTaskCreatePinnedToCore(sensor_task, "sensor", 6144, nullptr, 10, nullptr, 1);
-    xTaskCreatePinnedToCore(ui_task, "ui", 4096, nullptr, 4, nullptr, 1);
-    xTaskCreatePinnedToCore(comms_task, "comms", 8192, nullptr, 6, nullptr, 0);
+    const bool ok = g_in && g_out &&
+        xTaskCreatePinnedToCore(reflex_task, "reflex", 6144, nullptr, configMAX_PRIORITIES - 2, nullptr, 1) == pdPASS &&
+        xTaskCreatePinnedToCore(sensor_task, "sensor", 6144, nullptr, 10, nullptr, 1) == pdPASS &&
+        xTaskCreatePinnedToCore(ui_task, "ui", 4096, nullptr, 4, nullptr, 1) == pdPASS &&
+        xTaskCreatePinnedToCore(comms_task, "comms", 8192, nullptr, 6, nullptr, 0) == pdPASS;
+    portENTER_CRITICAL(&g_lock);
+    startup.created = ok;
+    startup.record(ok);
+    portEXIT_CRITICAL(&g_lock);
+    if (!ok) request_portal();
 }
 
 }  // namespace app

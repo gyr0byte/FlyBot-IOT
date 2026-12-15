@@ -210,7 +210,7 @@ class Bot:
             refusal = self.stop_refusal()
             if refusal:
                 return [Reply(chat_id, refusal)], []
-            return [], [self._publish("cmd/mode", m="estop")]
+            return [], [self._publish("cmd/mode", m="estop", bid=0, rs=0)]
         if cmd in CONTROL and (refusal := self.brain_command_refusal()):
             return [Reply(chat_id, refusal)], []
         if cmd in ("/good", "/bad"):

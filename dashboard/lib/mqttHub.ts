@@ -2,7 +2,7 @@ import "server-only";
 import { randomBytes } from "node:crypto";
 import mqtt, { type MqttClient } from "mqtt";
 import { type Json, type Outgoing, nameOf, topic, PUBLISH, SUBSCRIBE } from "./contract";
-import { type Intent, object, validCommand } from "./commands";
+import { type Intent, object, validStatus, validSensor, validCommand } from "./commands";
 import { mqttConfig } from "./serverEnv";
 import { type Session, sessionCurrent } from "./session";
 
@@ -25,8 +25,9 @@ class Hub {
   private clock: ReturnType<typeof setInterval> | undefined;
   private counter = randomBytes(3).readUIntBE(0, 3);
   private owner: Tab | null = null;
-  private sensor: { seq: number; bid: number; at: number } | undefined;
+  private sensor: { seq: number; bid: number; up: number; at: number } | undefined;
   private mode: unknown;
+  private grantAfter = 0;
   private pendingMode?: { src: string; seq: number };
   private inflight = 0;
   private ready = false;
@@ -81,12 +82,34 @@ class Hub {
       let msg: Json;
       try { const value = JSON.parse(payload.toString()); if (!object(value)) return; msg = value; }
       catch { return; }
-      if (name === "sensors" && typeof msg.seq === "number" && Number.isInteger(msg.seq) &&
-          msg.seq >= 0 && msg.seq <= 0xffffffff && typeof msg.bid === "number" && Number.isInteger(msg.bid)) {
-        if (this.sensor && this.sensor.bid !== msg.bid) this.fence();
-        this.sensor = { seq: msg.seq, bid: msg.bid, at: performance.now() };
+      if (name === "status") {
+        if (!validStatus(msg)) return;
+        const old = this.snapshots.get("status")?.msg;
+        if (msg.st === "offline" || old?.bid !== msg.bid || old?.m !== msg.m) {
+          this.fence();
+          if (msg.st === "offline" || old && old.bid !== msg.bid) {
+            this.mode = undefined;
+            this.pendingMode = undefined;
+          }
+        }
+      }
+      if (name === "sensors") {
+        if (packet.retain || !validSensor(msg)) return;
+        const prior = this.sensor;
+        if (prior && prior.bid !== msg.bid) {
+          this.mode = undefined;
+          this.pendingMode = undefined;
+          this.fence();
+        } else if (prior && (msg.up < prior.up || ((msg.seq - prior.seq) >>> 0) >= 0x80000000 ||
+                   msg.seq === prior.seq)) return;
+        this.sensor = { seq: msg.seq, bid: msg.bid, up: msg.up, at: performance.now() };
       }
       if (name === "cmd/mode") {
+        if (!validCommand("cmd/mode", msg)) {
+          this.mode = undefined;
+          this.fence();
+          return;
+        }
         const pending = this.pendingMode;
         if (pending && msg.src === pending.src && msg.seq === pending.seq) this.pendingMode = undefined;
         if (!this.pendingMode && this.mode !== msg.m) {
@@ -114,6 +137,7 @@ class Hub {
   }
 
   private fence() {
+    this.sensor = undefined;
     this.grants.clear();
     this.owner = null;
   }
@@ -138,7 +162,7 @@ class Hub {
     for (const [id, at] of this.grants) if (now - at > GRANT_MS) this.grants.delete(id);
     for (const tab of this.tabs.values()) if (!sessionCurrent(tab.session)) this.remove(tab);
     if (!this.tabs.size) return;
-    const grant = this.online ? randomBytes(12).toString("hex") : "";
+    const grant = this.online && this.sensor && now >= this.grantAfter && now - this.sensor.at <= SENSOR_MS ? randomBytes(12).toString("hex") : "";
     if (grant) this.grants.set(grant, now);
     this.broadcast({ kind: "grant", grant });
   }
@@ -189,7 +213,10 @@ class Hub {
     const stop = manual && fields.l === 0 && fields.r === 0;
     const estop = mode && fields.m === "estop";
     const spec = PUBLISH[kind], seq = tab.seq[kind] ?? 0;
-    const msg = { ...fields, ...(manual ? { rs: this.sensor?.seq ?? 0, ttl: MANUAL_TTL } : {}),
+    const frame = stop || estop ? undefined : this.sensor;
+    if ((manual || mode) && !stop && !estop && (!frame || now - frame.at > SENSOR_MS)) return 409;
+    const msg = { ...fields, ...(manual ? { ttl: MANUAL_TTL } : {}),
+      ...(manual || mode ? { rs: frame?.seq ?? 0, bid: frame?.bid ?? 0 } : {}),
       v: spec.v, seq, up: Math.floor(now - tab.started), src: tab.src };
     if (!validCommand(kind, msg)) return 400;
     if (this.pendingMode && (manual && !stop || mode && !estop)) return 409;
@@ -199,7 +226,8 @@ class Hub {
       if (at === undefined || now - at > GRANT_MS) return 409;
     }
     if (manual && !stop) {
-      if (this.mode !== "manual" || !this.sensor || now - this.sensor.at > SENSOR_MS ||
+      const robot = this.snapshots.get("status")?.msg;
+      if (this.mode !== "manual" || robot?.m !== "manual" || robot.bid !== frame?.bid ||
           this.owner && this.owner !== tab && now - this.owner.lastMove < MANUAL_TTL) return 409;
       tab.moveTokens = Math.min(2, tab.moveTokens + (now - tab.refillAt) * 0.012);
       tab.refillAt = now;
@@ -228,7 +256,7 @@ class Hub {
     if (manual || mode) tab.order = Math.max(tab.order, intent.order);
     tab.seq[kind] = (seq + 1) >>> 0;
     this.publish(client, { topic: kind, msg, qos: spec.qos, retain: spec.retain });
-    if (stop) this.tick();
+    if (stop) this.grantAfter = now + 75;
     return 202;
   }
 

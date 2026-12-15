@@ -88,6 +88,7 @@ export function Controls({ live }: { live: Live }) {
 /** Press and drag: forward/back and turn. Sends cmd/manual at 10 Hz while held, stops on release. */
 function DrivePad({ live }: { live: Live }) {
   const pad = useRef<HTMLDivElement>(null);
+  const epoch = useRef(0);
   const vec = useRef<{ x: number; y: number } | null>(null);
   const [shown, setShown] = useState<{ x: number; y: number } | null>(null);
   useEffect(() => {
@@ -100,9 +101,9 @@ function DrivePad({ live }: { live: Live }) {
     const id = setInterval(() => {
       const v = vec.current;
       if (!v) return;
-      if (live.broker !== "online" || live.mode !== "manual") { stop(); return; }
+      if (epoch.current !== live.driveEpoch || live.broker !== "online" || live.mode !== "manual") { stop(); return; }
       const fwd = -v.y, turn = v.x;
-      live.publish(live.outbox.manual(fwd + turn * 0.6, fwd - turn * 0.6, live.lastSensorsSeq));
+      live.publish(live.outbox.manual(fwd + turn * 0.6, fwd - turn * 0.6, null));
     }, 100);
     const hidden = () => { if (document.hidden) stop(); };
     document.addEventListener("visibilitychange", hidden);
@@ -125,10 +126,10 @@ function DrivePad({ live }: { live: Live }) {
     if (!vec.current) return;
     vec.current = null;
     setShown(null);
-    live.publish(live.outbox.manual(0, 0, live.lastSensorsSeq));
+    live.publish(live.outbox.manual(0, 0, null));
   };
   return (
-    <div ref={pad} className="pad" onPointerDown={(e) => { (e.target as Element).setPointerCapture(e.pointerId); update(e); }}
+    <div ref={pad} className="pad" onPointerDown={(e) => { epoch.current = live.driveEpoch; (e.target as Element).setPointerCapture(e.pointerId); update(e); }}
       onPointerMove={(e) => vec.current && update(e)} onPointerUp={stop} onPointerCancel={stop}
       onLostPointerCapture={stop} role="slider"
       aria-label="drive pad">

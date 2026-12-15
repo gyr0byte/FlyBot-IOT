@@ -110,7 +110,12 @@ def test_native_bot_brain_and_simulator(tmp_path, monkeypatch):
                              for wanted, reply in telegram.sent[before:]))
 
     def dashboard_mode(dashboard, out, mode):
-        msg = out.build("cmd/mode", int(time.monotonic() * 1000) % 2**32, m=mode, src="dash-123abc")
+        if mode != "estop":
+            first = sim.last_sensors_seq
+            wait_for(lambda: sim.last_sensors_seq != first and sim._current_sensor(sim.last_sensors_seq, sim.t_ms))
+        msg = out.build("cmd/mode", int(time.monotonic() * 1000) % 2**32, m=mode,
+                        bid=sim.bid if mode != "estop" else 0, rs=sim.last_sensors_seq if mode != "estop" else 0,
+                        src="dash-123abc")
         info = dashboard.publish(contract.topic("cmd/mode"), contract.encode("cmd/mode", msg), qos=1, retain=True)
         info.wait_for_publish(timeout=3)
         assert info.is_published()
@@ -154,8 +159,32 @@ def test_native_bot_brain_and_simulator(tmp_path, monkeypatch):
         dashboard_mode(dashboard, dashboard_out, "auto")
         wait_for(lambda: sim.edge.state == "cloud")
 
+        # The same current sequence with a different boot must never drive.
+        dashboard_mode(dashboard, dashboard_out, "manual")
+        wait_for(lambda: sim.edge.state == "manual")
+        first = sim.last_sensors_seq
+        wait_for(lambda: sim.last_sensors_seq != first and sim._current_sensor(sim.last_sensors_seq, sim.t_ms))
+
+        def drive(bid, value):
+            payload = dashboard_out.build("cmd/manual", sim.t_ms, l=value, r=value, ttl=300,
+                                          bid=bid, rs=sim.last_sensors_seq if bid else 0, src="dash-123abc")
+            dashboard.publish(contract.topic("cmd/manual"), contract.encode("cmd/manual", payload)).wait_for_publish(2)
+
+        rejected = sim.rejected_movement
+        drive(sim.bid % 0xffffffff + 1, .5)
+        wait_for(lambda: sim.rejected_movement > rejected)
+        assert sim.edge.manual_cmd is None
+        drive(sim.bid, .3)
+        wait_for(lambda: sim.edge.manual_cmd is not None)
+        drive(0, 0)
+        wait_for(lambda: sim.edge.manual_cmd is None)
+        first = sim.last_sensors_seq
+        wait_for(lambda: sim.last_sensors_seq != first)
+        dashboard_mode(dashboard, dashboard_out, "auto")
+        wait_for(lambda: sim.edge.state == "cloud")
+
         # Test the broker's negative PUBACK through the runner's normal publication path.
-        motor = Outbox(contract).build("cmd/manual", 1, l=0, r=0, ttl=150, rs=0, src="dash-123abc")
+        motor = Outbox(contract).build("cmd/manual", 1, l=0, r=0, ttl=150, bid=0, rs=0, src="dash-123abc")
         with runner._lock:
             request = runner.pending = Pending(Publish("cmd/manual", motor, 1, False), time.monotonic() + 3)
         assert request.done.wait(4) and "rejected" in request.result

@@ -5,7 +5,8 @@
   "description": "Wheel command from the brain, QoS 0, not retained, one per brain tick (20 Hz), obeyed only in auto mode. The brain publishes nothing here while stale, paused or asleep. cmd/manual has its own schema (cmd-manual). Contract section 3.4.",
   "type": "object",
   "properties": {
-    "v": { "const": 1, "description": "Schema version." },
+    "v": { "const": 2, "description": "Schema version." },
+    "bid": { "type": "integer", "minimum": 0, "maximum": 4294967295 },
     "seq": { "type": "integer", "minimum": 0, "maximum": 4294967295, "description": "Per-sender, per-topic sequence number." },
     "up": { "type": "integer", "minimum": 0, "maximum": 9007199254740991, "description": "Sender uptime, ms." },
     "l": { "type": "number", "minimum": -1, "maximum": 1, "description": "Left wheel, -1.0 full reverse to +1.0 full forward (2 dp)." },
@@ -13,9 +14,11 @@
     "ttl": { "type": "integer", "minimum": 50, "maximum": 1000, "description": "Time-to-live from receipt, ms. Default 300." },
     "rs": { "type": "integer", "minimum": 0, "maximum": 4294967295, "description": "seq of the newest sensors message the brain used." }
   },
-  "required": ["v", "seq", "up", "l", "r", "ttl", "rs"],
+  "required": ["bid", "v", "seq", "up", "l", "r", "ttl", "rs"],
+  "if": { "properties": { "bid": { "const": 0 } } },
+  "then": { "properties": { "rs": { "const": 0 }, "l": { "const": 0 }, "r": { "const": 0 } } },
   "additionalProperties": false,
   "examples": [
-    { "v": 1, "seq": 881, "up": 44120, "l": 0.42, "r": 0.35, "ttl": 300, "rs": 1042 }
+    {"v": 2, "seq": 881, "up": 44120, "l": 0.42, "r": 0.35, "ttl": 300, "rs": 1042, "bid": 2847193551}
   ]
 }

@@ -35,6 +35,9 @@ class ReplyLink(FakeLink):
             self.reply(self, msg)
 
     def emit(self, name, up, **fields):
+        if name == "cmd/mode":
+            fields.setdefault("bid", self.bid)
+            fields.setdefault("rs", next((m["seq"] for n, m in reversed(self.published) if n == "sensors"), 0))
         msg = self.outbox.build(name, up, **fields)
         self.send(name, msg)
         return msg
@@ -57,15 +60,18 @@ def run(monkeypatch):
 @pytest.mark.parametrize("state", [SLEEP, MANUAL, ESTOP])
 def test_transition_during_wait_cancels_motor_expectation(run, state):
     def reply(link, sensor):
-        if state == SLEEP:
+        if state == MANUAL and sensor["seq"] == 0:
+            link.emit("cmd/motor", 0, bid=link.bid, rs=0, l=.1, r=.1, ttl=300)
+        elif state == SLEEP:
             link.emit("cmd/sleep", sensor["up"], s=True, why="dark")
         else:
-            link.emit("cmd/mode", sensor["up"], m=state, src="dash-abcdef")
+            link.emit("cmd/mode", sensor["up"], m=state, bid=link.bid, rs=sensor["seq"], src="dash-abcdef")
 
-    sim, stats = run(reply, 5)
+    sim, stats = run(reply, 55 if state == MANUAL else 5)
     assert sim.edge.state == state
-    assert stats.waits == 1
-    assert stats.matched == stats.timeouts == stats.free_run_entries == 0
+    assert stats.waits == 1 + int(state == MANUAL)
+    assert stats.matched == int(state == MANUAL)
+    assert stats.timeouts == stats.free_run_entries == 0
 
 
 def test_late_sleep_refresh_cancels_the_wait_after_watchdog_wake(run):
@@ -74,9 +80,9 @@ def test_late_sleep_refresh_cancels_the_wait_after_watchdog_wake(run):
             link.emit("cmd/sleep", sensor["up"], s=True, why="dark")
         elif sensor["seq"] == 3:
             link.emit("cmd/sleep", sensor["up"], s=False, why="light")
-            link.emit("cmd/motor", sensor["up"], l=0.5, r=0.5, ttl=300, rs=sensor["seq"])
+            link.emit("cmd/motor", sensor["up"], l=0.5, r=0.5, ttl=300, bid=link.bid, rs=sensor["seq"])
         elif sensor["seq"] == 4:
-            link.emit("cmd/motor", sensor["up"], l=0.5, r=0.5, ttl=300, rs=sensor["seq"])
+            link.emit("cmd/motor", sensor["up"], l=0.5, r=0.5, ttl=300, bid=link.bid, rs=sensor["seq"])
 
     sim, stats = run(reply, 205, sleep_timeout_ms=50)
     assert sim.edge.state == CLOUD
@@ -88,17 +94,19 @@ def test_delayed_replies_to_earlier_sensor_frames_do_not_release_wait(run):
     def reply(link, sensor):
         up, seq = sensor["up"], sensor["seq"]
         if seq == 0:
-            earlier.extend(link.emit("cmd/motor", up, l=value, r=value, ttl=300, rs=seq)
+            link.emit("cmd/motor", up, l=.1, r=.1, ttl=300, bid=link.bid, rs=seq)
+        elif seq == 1:
+            earlier.extend(link.emit("cmd/motor", up, l=value, r=value, ttl=300, bid=link.bid, rs=seq)
                            for value in (0.1, 0.2))
         else:
             for command in earlier:  # late seq 0 and duplicate seq 1
                 link.send("cmd/motor", command)
-            link.emit("cmd/motor", up, l=0.3, r=0.3, ttl=300, rs=0)
-            link.emit("cmd/motor", up, l=0.5, r=0.5, ttl=300, rs=seq)
+            link.emit("cmd/motor", up, l=0.3, r=0.3, ttl=300, bid=link.bid, rs=0)
+            link.emit("cmd/motor", up, l=0.5, r=0.5, ttl=300, bid=link.bid, rs=seq)
 
     earlier = []
-    sim, stats = run(reply, 55)
-    assert stats.waits == stats.matched == 2
+    sim, stats = run(reply, 105)
+    assert stats.waits == stats.matched == 3
     assert stats.timeouts == 0
     assert sim.edge.streams.dropped == 2
     assert sim.edge.motor_cmd.l == sim.edge.motor_cmd.r == 0.5
@@ -118,15 +126,17 @@ def test_only_live_current_context_sensor_replies_drive_after_estop_and_reconnec
     link = sim.link
     link.emit("cmd/mode", sim.t_ms, m="estop", src="bot")
     sim.step()
+    while sim.last_sensors_seq == old_rs:
+        sim.step()
     link.emit("cmd/mode", sim.t_ms, m="auto", src="bot")
     sim.step()
-    link.emit("cmd/motor", sim.t_ms, l=0.7, r=0.7, ttl=300, rs=old_rs)
+    link.emit("cmd/motor", sim.t_ms, l=0.7, r=0.7, ttl=300, bid=link.bid, rs=old_rs)
     sim.step()
     assert sim.edge.motor_cmd is None and sim.edge.out == (0.0, 0.0)
     for _ in range(10):
         sim.step()
     current_rs = sim.last_sensors_seq
-    msg = link.outbox.build("cmd/motor", sim.t_ms, l=0.5, r=0.5, ttl=300, rs=current_rs)
+    msg = link.outbox.build("cmd/motor", sim.t_ms, l=0.5, r=0.5, ttl=300, bid=link.bid, rs=current_rs)
     link.send("cmd/motor", msg, retained=True)
     sim.step()
     assert sim.edge.motor_cmd is None
@@ -135,7 +145,7 @@ def test_only_live_current_context_sensor_replies_drive_after_estop_and_reconnec
     assert sim.edge.motor_cmd.l == 0.5
     link.inbox.put(("link", False))
     link.inbox.put(("link", True))
-    link.emit("cmd/motor", sim.t_ms, l=0.7, r=0.7, ttl=300, rs=current_rs)
+    link.emit("cmd/motor", sim.t_ms, l=0.7, r=0.7, ttl=300, bid=link.bid, rs=current_rs)
     sim.step()
     assert sim.edge.motor_cmd is None
 
@@ -190,7 +200,7 @@ def test_sleep_waits_for_delayed_ticks_refresh_and_wake_motor(monkeypatch):
         if seq == 330:
             names.append(("cmd/sleep", link.outbox.build("cmd/sleep", seq, s=False, why="light")))
         if seq >= 330:
-            names.append(("cmd/motor", link.outbox.build("cmd/motor", seq, l=.1, r=.1, ttl=300, rs=seq)))
+            names.append(("cmd/motor", link.outbox.build("cmd/motor", seq, l=.1, r=.1, ttl=300, bid=link.bid, rs=seq)))
 
         def complete():
             consumed.append(seq)
@@ -227,7 +237,7 @@ def test_manual_or_estop_interrupts_a_stalled_sleep_barrier(monkeypatch, mode):
             cmd = link.emit("cmd/sleep", 0, s=True, why="user")
             progress.processed(sensor, [("cmd/sleep", cmd)], True)
         elif sensor["seq"] == 1:
-            link.inbox.later(.01, lambda: link.emit("cmd/mode", 1, m=mode, src="dash-abcdef"))
+            link.inbox.later(.01, lambda: link.emit("cmd/mode", 1, m=mode, bid=link.bid, rs=sensor["seq"], src="dash-abcdef"))
 
     sim = sleeping_sim(monkeypatch, reply)
     st = runner.run_lockstep(sim, lambda s: s.up >= 100, sleep_progress=progress)
@@ -275,7 +285,7 @@ def test_user_wake_and_wrong_boot_progress(monkeypatch):
         if seq == 0:
             outputs.append(("cmd/sleep", link.emit("cmd/sleep", 0, s=True, why="user")))
         if seq >= 3:
-            outputs.append(("cmd/motor", link.emit("cmd/motor", seq, l=0, r=0, ttl=300, rs=seq)))
+            outputs.append(("cmd/motor", link.emit("cmd/motor", seq, l=0, r=0, ttl=300, bid=link.bid, rs=seq)))
         progress.processed(sensor, outputs, seq <= 2)
 
     sim = sleeping_sim(monkeypatch, reply)
@@ -304,3 +314,50 @@ def test_progress_counts_skipped_frames_per_boot():
     assert progress.frame(5, 3).missing == 1
     progress.processed({"bid": 6, "seq": 0}, [], True)
     assert progress.frame(6, 0).missing == 0
+def test_reused_sequence_after_reboot(run):
+    sim, _ = run(lambda *_: None, 105)
+    sim.bid = 17
+    old = sim.link.outbox.build("cmd/motor", 105, l=.8, r=.8, ttl=300, bid=sim.bid, rs=sim.last_sensors_seq)
+    reboot, _ = run(lambda *_: None, 105)
+    reboot.bid = 18
+    assert old["rs"] == reboot.last_sensors_seq
+    reboot.link.send("cmd/motor", old)
+    reboot.step()
+    assert reboot.edge.motor_cmd is None
+
+
+def test_release_must_follow_stop_and_reference_current_boot(run):
+    sim, _ = run(lambda *_: None, 105)
+    link = sim.link
+    src = "dash-123abc"
+    old = dict(bid=sim.bid, rs=sim.last_sensors_seq, src=src, m="manual")
+    link.emit("cmd/mode", 1, bid=0, rs=0, src="bot", m="estop")
+    link.emit("cmd/mode", 2, **old)
+    sim.step()
+    assert sim.edge.state == ESTOP
+    while sim.last_sensors_seq == old["rs"]:
+        sim.step()
+    fresh = dict(old, rs=sim.last_sensors_seq)
+    link.send("cmd/mode", link.outbox.build("cmd/mode", 3, **fresh), retained=True)
+    link.emit("cmd/mode", 4, **dict(fresh, bid=sim.bid % 0xffffffff + 1))
+    sim.step()
+    assert sim.edge.state == ESTOP
+    link.emit("cmd/mode", 5, **fresh)
+    sim.step()
+    assert sim.edge.state == MANUAL
+    while sim.last_sensors_seq == fresh["rs"]:
+        sim.step()
+    wheels = dict(l=.5, r=.5, ttl=300, src=src, rs=sim.last_sensors_seq)
+    link.emit("cmd/manual", 6, **wheels, bid=sim.bid % 0xffffffff + 1)
+    sim.step()
+    assert sim.edge.manual_cmd is None
+    link.emit("cmd/manual", 7, **wheels, bid=sim.bid)
+    sim.step()
+    assert sim.edge.manual_cmd is not None
+    sim.recent_sensors.clear()
+    link.emit("cmd/manual", 8, l=0, r=0, ttl=300, bid=0, rs=0, src=src)
+    sim.step()
+    assert sim.edge.manual_cmd is None and sim.edge.out == (0, 0)
+    link.send("cmd/mode", dict(v=2, seq=1, up=1, m="estop", src="bot"), retained=True)
+    sim.step()
+    assert sim.edge.state == ESTOP

@@ -55,7 +55,7 @@ def test_invalid_outgoing_message_raises_and_does_not_consume_seq():
 
 def test_decode_rejects_invalid_and_unknown_version():
     with pytest.raises(ContractError):
-        C.decode("cmd/motor", b'{"v":1,"seq":1,"up":1,"l":2,"r":0,"ttl":300,"rs":0}')
+        C.decode("cmd/motor", b'{"v":2,"bid":7,"seq":1,"up":1,"l":2,"r":0,"ttl":300,"rs":0}')
     with pytest.raises(ContractError):
         C.decode("cmd/motor", b'{"v":2,"seq":1,"up":1,"l":0,"r":0,"ttl":300,"rs":0}')
     with pytest.raises(ContractError):
@@ -116,7 +116,7 @@ def test_without_a_brain_the_robot_falls_back_and_wanders():
 
 def test_answering_each_sensors_message_keeps_cloud_control():
     def brain(sim, seq):
-        sim.link.send("cmd/motor", {"v": 1, "seq": seq, "up": sim.t_ms, "l": 0.3, "r": 0.3, "ttl": 300, "rs": seq})
+        sim.link.send("cmd/motor", {"v": 2, "bid": sim.bid, "seq": seq, "up": sim.t_ms, "l": 0.3, "r": 0.3, "ttl": 300, "rs": seq})
 
     sim, link = run_sim(12, brain=brain)
     assert sim.edge.state in ("cloud", "escape")
@@ -126,7 +126,7 @@ def test_answering_each_sensors_message_keeps_cloud_control():
 
 def test_estop_retained_keeps_robot_still():
     link = FakeLink(C)
-    link.send("cmd/mode", {"v": 2, "seq": 4, "up": 1, "m": "estop", "src": "dash-3fa2c1"}, retained=True)
+    link.send("cmd/mode", {"v": 3, "bid": 7, "rs": 0, "seq": 4, "up": 1, "m": "estop", "src": "dash-3fa2c1"}, retained=True)
     sim, _ = run_sim(10, link=link)
     assert sim.edge.state == "estop"
     assert sim.robot.path_length == pytest.approx(0.0, abs=1e-9)
@@ -136,7 +136,7 @@ def test_estop_retained_keeps_robot_still():
 def test_invalid_inbound_command_is_rejected_not_obeyed():
     link = FakeLink(C)
     sim, _ = run_sim(8, link=link)
-    link.send("cmd/motor", {"v": 1, "seq": 0, "up": 1, "l": 5.0, "r": 0.0, "ttl": 300, "rs": 0})
+    link.send("cmd/motor", {"v": 2, "bid": sim.bid, "seq": 0, "up": 1, "l": 5.0, "r": 0.0, "ttl": 300, "rs": 0})
     assert link.invalid_in == 1
     sim.step()
     assert sim.edge.motor_cmd is None
@@ -157,7 +157,7 @@ def test_sleep_from_brain_stops_robot():
             state["slept"] = True
             sim.link.send("cmd/sleep", {"v": 1, "seq": 0, "up": sim.t_ms, "s": True, "why": "dark"})
         elif not state["slept"]:
-            sim.link.send("cmd/motor", {"v": 1, "seq": seq, "up": sim.t_ms, "l": 0.3, "r": 0.3, "ttl": 300, "rs": seq})
+            sim.link.send("cmd/motor", {"v": 2, "bid": sim.bid, "seq": seq, "up": sim.t_ms, "l": 0.3, "r": 0.3, "ttl": 300, "rs": seq})
 
     sim, link = run_sim(12, brain=brain)
     assert sim.edge.state == "sleep"
@@ -166,7 +166,7 @@ def test_sleep_from_brain_stops_robot():
 
 def test_lockstep_results_leave_latency_empty():
     def brain(sim, seq):
-        sim.link.send("cmd/motor", {"v": 1, "seq": seq, "up": sim.t_ms, "l": 0.3, "r": 0.3, "ttl": 300, "rs": seq})
+        sim.link.send("cmd/motor", {"v": 2, "bid": sim.bid, "seq": seq, "up": sim.t_ms, "l": 0.3, "r": 0.3, "ttl": 300, "rs": seq})
 
     sim, _ = run_sim(8, brain=brain, lockstep=True)
     r = sim.results()
@@ -176,7 +176,7 @@ def test_lockstep_results_leave_latency_empty():
 def test_thrown_object_triggers_escape_through_the_whole_chain():
     """World -> ultrasonic -> distance filter -> edge looming detector -> escape event."""
     def brain(sim, seq):   # a brain that keeps the robot standing still, facing open space
-        sim.link.send("cmd/motor", {"v": 1, "seq": seq, "up": sim.t_ms, "l": 0.0, "r": 0.0, "ttl": 300, "rs": seq})
+        sim.link.send("cmd/motor", {"v": 2, "bid": sim.bid, "seq": seq, "up": sim.t_ms, "l": 0.0, "r": 0.0, "ttl": 300, "rs": seq})
         if 9000 <= sim.t_ms < 9050:     # brain() runs on sensors ticks only (every 50 ms)
             sim.launch_looming()
 
@@ -196,7 +196,7 @@ def test_robot_holds_still_during_odour_warmup_whatever_the_brain_says():
         in_boot = sim.edge.state == "boot"
         seq = sim.step()
         if seq is not None:  # a brain demanding full speed from the very first sensors message
-            link.send("cmd/motor", {"v": 1, "seq": seq, "up": sim.t_ms, "l": 1.0, "r": 1.0, "ttl": 300, "rs": seq})
+            link.send("cmd/motor", {"v": 2, "bid": sim.bid, "seq": seq, "up": sim.t_ms, "l": 1.0, "r": 1.0, "ttl": 300, "rs": seq})
         if in_boot and sim.edge.state == "boot":
             path_in_boot = sim.robot.path_length              # distance covered while still booting
         elif in_boot and boot_end is None:

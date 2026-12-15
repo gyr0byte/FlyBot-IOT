@@ -1,6 +1,6 @@
 # Task 013A ESP32 commissioning readiness and hardware safety audit
 
-**Verdict: NOT READY for hardware commissioning.** Task 013B.1 corrected the reproduced software paths below. Physical acceptance and the Task 013B.2 TLS and provisioning gates remain open. Keep motor power isolated and external production MQTT blocked through the staged acceptance gates.
+**Hardware commissioning remains blocked.** See [013B.3 engineering verification](#task-013b3-engineering-verification) for current software evidence. Physical acceptance and on-device TLS and provisioning gates remain open. Keep motor power isolated and external production MQTT blocked through the staged acceptance gates.
 
 Audit baseline: `f3175def9b70ed80a1935c470888ddba19cbd123`. This report uses tracked source, installed package metadata, manufacturer documentation and focused local checks. Physical measurements, firmware flashing, live ESP32 MQTT and Azure operation remain outside the evidence. The operator left the VM deallocated with external TCP 8883 blocked. [Cloud commissioning record](azure-commissioning.md)
 
@@ -306,3 +306,107 @@ No legacy acceptance on the armed path. Test delayed old replies with identical 
 including manual control, plus boot-ID collision risk with the current random 32-bit ID.
 No contract change here. Keep physical and Azure commissioning blocked pending separate
 authorization, these gates and the staged safety plan.
+
+## Task 013B.3 engineering verification
+
+### Replay and compatibility
+
+At `6ff70955ce7b392b20e0d1596ec91a55bc9ac7c4`, the deterministic
+`test_reused_sequence_after_reboot` baseline failed. Two simulator boots reached
+105 ms with the same sensor sequence. Delivering the saved v1 reply to the second
+boot installed (0.8, 0.8) through 405 ms. The regression now sends the first
+boot's v2 reply and requires no installed command. Connection boundaries alone
+cannot distinguish these frames.
+
+[Revision 11](message-contract.md#36-flybot01cmdmode) changes motor v1 to v2,
+manual v2 to v3 and mode v2 to v3. The last change closes the cross-sender case
+where a delayed live mode command could release a later stop. Only live releases
+with a recent current-boot sample can change mode. Replayed Auto or Manual
+cannot release a latch. On first discovery a retained non-stop inhibits startup.
+No retained mode still has the two-second discovery default. A malformed mode,
+including a legacy stop, inhibits the edge. A retained E-STOP survives through
+broker persistence. A local RAM latch alone does not survive reset. A later
+publication can replace the broker's retained request. Check actual robot status.
+
+The edge checks the echoed pair against its issuance log, generation, context
+boundary and 500 ms watchdog. It rechecks queued work and computes expiry from
+callback receipt. Mode, reconnect, calibration, range loss and recovery, sleep
+and stop transitions fence movement. A zero pair with zero wheels cancels the
+selected drive without a sample. E-STOP bypasses the queue. Established local
+fallback remains eligible on ordinary loss. Sleep and wake have no boot echo.
+A delayed sleep request can affect availability, but waking clears demand and
+requires fresh control. Pong is diagnostic only. A random nonzero 32-bit ID has
+a one-in-4,294,967,295 pairwise collision risk under independent uniform draws.
+A repeated ID and sequence cannot be distinguished. This mitigates replay. It cannot authenticate publisher intent.
+
+The brain echoes the frame that produced its decision. The dashboard server
+validates a single sensor snapshot and rejects browser metadata. Broker loss,
+robot identity and mode changes fence grants. Manual requires matching robot
+status. Logger command details keep the echoed ID without changing SQLite
+tables or inventing IDs for historical records. Reliability counts sender
+sequence gaps separately from edge admission. See the [research boundary](progress.md#task-013b3-coordinated-engineering-revision-2026-12-15)
+and [coordinated rollback](azure-commissioning.md#task-013b3-coordinated-release-and-rollback).
+
+### Findings register
+
+| Finding | Software disposition | Still required on the device |
+| --- | --- | --- |
+| P2-1 | Checked watchdog setup, registration and feeds, both queues and all four task starts. Startup barrier holds STBY until complete. At most eight ordinary inputs per reflex pass. Stop and final generation gate remain independent. | Inject resource failures, saturate input, scope STBY through resets and measure deadlines, free heap and each stack high-water mark. |
+| P2-2 | One client per connection, fresh LWT and clean session. All five distinct subscription IDs must return requested QoS. Missing ACK triggers recycle after ten seconds. Failed registration or start destroys the handle. Epoch and handle filter callbacks. | Verify SDK event payloads, disconnects, TLS fault delivery, LWT, reconnect, pressure and task-join behavior. |
+| P2-3 | Console separates requested demand, mixer, authorized output, signed PWM counts written and STBY command. An inhibit zeros authorized output even if a PWM register still holds duty. Escape latency ends at the software decision. | Measure pin levels, transport delay, stop time, current and actual wheel response with independent instrumentation. |
+| P3-1 | Updated standalone D: workflow, serial stop, release sequence and isolation checklist. | Supervisor sign-off at every physical stage. |
+
+Comms takes only the newest sensor sample from a single slot. Overwrites, generation
+changes and age at least one 50 ms period discard samples. QoS 0 sensors and pings
+use direct publishing without outbox storage. Socket writes can still take time.
+Sensor age includes that delay. The event ring drops oldest on overflow. QoS 1
+enqueue backs off above 8 KiB and status is retried. Client destruction can lose
+in-flight events. Check input, output, telemetry drop and retry counters. Receipt,
+PUBACK, software authorization and measured motion are separate observations.
+The nominal 5 ms task period is no measured physical stop bound.
+
+### Host evidence
+
+Synthetic D: workspace, loopback-only Mosquitto, pinned stack as in 013B.2.
+No physical board, production credentials or cloud activity. Native tests use
+portable policy and injected failures, not an RTOS scheduler. All 43 passed,
+including sustained queue load, startup failures, subscriptions, epoch, expiry,
+inhibited output, provisioning and parity. Generated 1,655 parser cases (500 valid),
+1,280 matching C++ messages and 49 thresholds with only the intended warm-up
+difference. The nine-case host TLS matrix and compiled callback harness passed.
+A valid supervised serial UTC sample lasts strictly less than one hour. Invalid
+elapsed time or expiry cannot revive the clock. Reset and a new independently
+verified sample are necessary. No unattended trust source is provided.
+
+| Synthetic image | Static RAM / 327,680 | Flash / 1,966,080 |
+| --- | ---: | ---: |
+| esp32dev | 77,864 (23.8%) | 1,026,749 (52.2%) |
+| production | 76,652 (23.4%) | 960,673 (48.9%) |
+
+Final synthetic production ELF SHA-256
+`4b66acdb9cc231fb394671737638dd741c25c28e4898b0474c30ca14f6b45013`.
+Xtensa disassembly in `mbedtls_ssl_parse_certificate` at 401205f1 calls wrapper
+400d6e84. Literal 400d0490 loads callback 400d6ed8 before the call at 400d6ecf
+to verifier 4013668c. The callback calls trusted time at 400d6eea and gmtime_r
+at 400d6f0e. Both fields (offsets 144 and 168) reach compare 40173d88 via
+literal 400d0498. Conditional ORs at 400d6f64 and 400d6f7f preserve existing
+errors and add FUTURE and EXPIRED. Recheck the actual deployment image.
+
+The simulator suite passed 375 tests including five broker cases. All 182 ACL
+checks passed. Node ran four command tests and Next.js passed type checking and
+production build. The final Chromium and MQTT smoke passed 56/56, including
+21/21 manual samples, TTL on browser loss, history and E-STOP. The isolated
+reconnect test observed HTTP 503 while disconnected and no replay. Earlier
+runs caught a stale ACL revision label, four falsely counted losses from
+context rejection, a stop-to-mode grant race and a release request during
+a missing echo. The latter was inhibited. A requested mode can still fail
+to apply during a safety transition. Check robot status and obtain a fresh
+frame before requesting release again. Never auto-retry a release.
+
+The brain suite passed 468 tests including shared contract, logger, mixed historical
+and current SQLite commands, synthetic import and the isolated bot integration.
+The latter rejected a manual command carrying another boot identity at the same
+sequence. FastAPI emitted a Starlette test-client deprecation warning. Simulator
+and brain totals overlap in shared contract tests. No historical trial was run.
+The local production archive rehearsal uses the existing archive selection and
+`check-release.py` to load the schemas and initialize the designed circuit.

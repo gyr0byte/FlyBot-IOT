@@ -6,7 +6,8 @@ Plain Python, integer milliseconds.
 Reboot detection (rule 4, revision 6):
   - streams that carry a boot id (robot messages: pass bid=...) restart exactly when the bid
     changes; with the same bid only seq decides (duplicate / late / lost), up is not used;
-  - streams without a boot id (brain, bot, dashboard tabs) restart when up goes down.
+  - brain, bot and dashboard streams restart when up goes down. A command's
+    echoed bid identifies the recipient, so never use it for sender restarts.
 """
 from __future__ import annotations
 

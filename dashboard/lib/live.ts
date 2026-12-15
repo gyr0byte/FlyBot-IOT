@@ -27,7 +27,7 @@ export class Live {
   weights: Json | null = null;         // brain/weights (retained)
   mode: string | null = null;          // cmd/mode (retained)
   lastSensors: Json | null = null;
-  lastSensorsSeq: number | null = null;
+  driveEpoch = 0;
   lastMotor: Json | null = null;
   sensors: SensorPoint[] = [];
   events: EventItem[] = [];
@@ -139,7 +139,7 @@ export class Live {
     const moving = manual && (o.msg.l !== 0 || o.msg.r !== 0);
     if (moving) this.movePending = true;
     if (manual && !moving) { this.stopPending = order; this.awaitingGrant = true; }
-    const fields = stripCommon(o.msg, ["ttl", "rs"]);
+    const fields = stripCommon(o.msg, ["ttl", "rs", "bid"]);
     const tab = this.tab;
     void fetch("/api/commands", {
       method: "POST", headers: { "Content-Type": "application/json" }, cache: "no-store",
@@ -162,7 +162,15 @@ export class Live {
 
   private touch() { this.dirty = true; }
 
+  private resetDrive() {
+    this.driveEpoch++;
+    this.lastSensors = null;
+    this.modeAfterStop = undefined;
+    this.grant = "";
+  }
+
   private offline() {
+    this.resetDrive();
     this.broker = "offline";
     this.grant = "";
     this.stopPending = 0;
@@ -183,19 +191,24 @@ export class Live {
     const now = Date.now();
     switch (name) {
       case "sensors": {
+        if (this.lastSensors && this.lastSensors.bid !== msg.bid) this.resetDrive();
         this.lastSensors = msg;
-        this.lastSensorsSeq = msg.seq as number;
         this.sensors.push({ t: now, ol: msg.ol as number | null, or: msg.or as number | null, d: msg.d as number | null,
           lt: msg.lt as number | null });
         const cutoff = now - HISTORY_MS;
         while (this.sensors.length > 1600 || (this.sensors.length && this.sensors[0].t < cutoff)) this.sensors.shift();
         break;
       }
-      case "status": this.status = msg; if (!retained || msg.st === "offline") this.addEvent("robot", `status ${msg.st}`); break;
+      case "status":
+        if (msg.st === "offline" || this.status?.m !== msg.m ||
+            this.lastSensors && this.lastSensors.bid !== msg.bid) this.resetDrive();
+        this.status = msg;
+        if (!retained || msg.st === "offline") this.addEvent("robot", `status ${msg.st}`);
+        break;
       case "brain/status": this.brainStatus = msg; break;
       case "brain/state": this.brainState = msg; break;
       case "brain/weights": this.weights = msg; break;
-      case "cmd/mode": this.mode = msg.m as string; if (!retained) this.addEvent("mode", `${msg.m} (${msg.src})`); break;
+      case "cmd/mode": this.resetDrive(); this.mode = msg.m as string; if (!retained) this.addEvent("mode", `${msg.m} (${msg.src})`); break;
       case "cmd/motor": this.lastMotor = msg; break;
       case "events": this.addEvent("event", `${msg.e} ${JSON.stringify(stripCommon(msg, ["e"]))}`); break;
       case "reward": this.addEvent("reward", `${msg.r === 1 ? "reward" : "punish"} from ${msg.src}`); break;

@@ -1,10 +1,16 @@
 # Hardware bring-up checklist
 
+**Task 013C requires separate approval.** No motor supply during initial bring-up.
+Verify the pin map, STBY pull-down through reset, independent cutoff, power isolation
+and signed revision 11 images with a supervisor. Follow the [acceptance gates](firmware-readiness-audit.md#staged-acceptance-plan).
+Require separate approval before powered lifted-wheel tests and again before floor tests.
+Serial `stop` latches E-STOP. There is no serial drive override.
+
 Work through this in order when the parts arrive. Each stage builds on the one before, and each has a
 "done when" check. **Wheels stay off the ground until stage 9.** Keep a multimeter at hand, and write
 your measurements in the results table at the end (they go into the report).
 
-The firmware is in `firmware/` (build and flash instructions in [`firmware/README.md`](../firmware/README.md)).
+The firmware is in `firmware/` (build instructions in [`firmware/README.md`](../firmware/README.md)).
 The serial console runs at 115200 baud; type `help` for the commands used below.
 
 ---
@@ -13,7 +19,7 @@ The serial console runs at 115200 baud; type `help` for the commands used below.
 
 - [ ] **Check the wiring against [`pin-map.md`](pin-map.md)** (from the component sheet; the firmware's
       copy is section A of `firmware/include/config.h`).
-- [ ] Copy `firmware\include\secrets.example.h` to `firmware\include\secrets.h` and fill in your Wi-Fi,
+- [ ] For isolated bench only, copy `firmware\include\secrets.example.h` to `firmware\include\secrets.h` and fill in your Wi-Fi,
       the laptop's IP address and `MQTT_ESP32_PASS` from the repository's `.env`. Never commit `secrets.h`.
 - [ ] PlatformIO stays on D: (set in every new PowerShell window):
       ```powershell
@@ -172,7 +178,10 @@ Use the [staged acceptance gates](firmware-readiness-audit.md#staged-acceptance-
       run the brain (it includes the logger) for a minute, then
       `brain\.venv\Scripts\python -m flybot_brain.logger stats`: 0 invalid on every robot topic.
 
-**Done when:** live messages appear and a dashboard command moves the wheels (plan step 6.4).
+**Done when** revision 11 commands match the observed boot and sensor frame. With motor power
+isolated, measure PWM and STBY at the pins and verify zero demand, retained stop,
+a delayed old-boot command with reused sequence, stale release, reconnect, sensor loss,
+calibration and expiry. A broker acknowledgement alone is insufficient.
 
 ## 10. Setup portal (plan step 6.12)
 
@@ -193,9 +202,9 @@ an isolated network and disconnected motor power. Production has no HTTP setup i
 - [ ] Switch the Wi-Fi router off for a minute, then `status` again: the longest period stays about
       5 ms (and "late steps" does not grow). That is plan 6.5's "pulling Wi-Fi does not change the reflex
       timing".
-- [ ] Wheels on the floor now, open space. Move a hand (or a book) briskly and steadily toward the sensor
+- [ ] Only after separate floor-test clearance, in open space. Move a hand (or a book) briskly and steadily toward the sensor
       from about 60 cm: the robot reverses and turns away; an `escape` event arrives with `ttc`, `d`,
-      `resp` and `lat` (detection to motors, measured on the robot). Note `lat` for 10 trials.
+      `resp` and `lat` (echo completion through software output decision, including inhibited writes). Note `lat` for 10 trials.
 - [ ] Repeat every few seconds: `resp` gets smaller (habituation) until the robot only reports the
       stimulus (`resp` 0, no `lat`). A much faster approach gets the full response again. After a minute
       of rest the response recovers.
@@ -207,10 +216,10 @@ an isolated network and disconnected motor power. Production has no HTTP setup i
 
 - [ ] Start the brain (`python -m flybot_brain`, baseline controller first), the dashboard, and the robot.
       After warm-up the robot goes to `cloud` and follows the brain (status `rtt`/`crtt` now have values).
-- [ ] **Stop the brain** (Ctrl+C): within 0.5 s the robot enters `fallback` (`fallback_on`,
+- [ ] **Stop the brain** (Ctrl+C): measure the delay after the 500 ms watchdog threshold until eligible auto enters `fallback` (`fallback_on`,
       `why: cmd_timeout`) and wanders, turning away from obstacles. Start the brain again: after 3 good
       commands it returns to `cloud` (`fallback_off` with the time spent).
-- [ ] **Unplug the router** mid-run: the robot keeps wandering safely (`fallback`, LED purple). Plug it
+- [ ] **Unplug the router** mid-run: verify that only previously authorized auto with valid range wanders (`fallback`, LED purple). Plug it
       back: it reconnects, sends the queued events, and returns to cloud control.
 - [ ] Every state is reachable and shows in `status`: boot, cloud, manual, escape, fallback, sleep
       (cover the LDR: the brain sends `cmd/sleep`), estop.
@@ -220,7 +229,7 @@ an isolated network and disconnected motor power. Production has no HTTP setup i
 - [ ] Note `rtt`, `crtt` and escape `lat` in the results table (the report compares cloud round trips with
       the on-robot reflex).
 
-**Done when:** all of the above, and stopping the brain makes the robot enter fallback within half a second.
+**Done when:** all of the above, and record worst observed timing, task stack headroom and minimum free TLS heap under sustained traffic, loss and reconnect. Measure physical response independently.
 
 ---
 

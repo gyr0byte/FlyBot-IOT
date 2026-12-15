@@ -17,7 +17,7 @@ const robotId = env.FLYBOT_ROBOT_ID ?? "01";
 const url = `ws://${(env.MQTT_HOST ?? "127.0.0.1").replace("localhost", "127.0.0.1")}:${env.MQTT_WS_PORT ?? "9001"}`;
 const ob = new Outbox();
 const seen: Record<string, number> = {};
-let lastSensorsSeq: number | null = null;
+let frame: { bid: number; seq: number } | undefined;
 let lastAck: { src: string; seq: number; ok: boolean } | null = null;
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
@@ -29,7 +29,7 @@ client.on("message", (t, payload) => {
   if (!name || !payload.length) return;
   seen[name] = (seen[name] ?? 0) + 1;
   const m = JSON.parse(payload.toString());
-  if (name === "sensors") lastSensorsSeq = m.seq;
+  if (name === "sensors") frame = m;
   if (name === "brain/state" && m.ack) lastAck = m.ack;
 });
 
@@ -57,10 +57,10 @@ async function main() {
   const sent: string[] = [];
   const plain = async (label: string, o: Outgoing) => { await send(o); sent.push(label); await sleep(150); };
 
-  await plain("mode manual", ob.mode("manual"));
-  for (let i = 0; i < 5; i++) await plain("manual drive", ob.manual(0.4, 0.4, lastSensorsSeq));
-  await plain("manual stop", ob.manual(0, 0, lastSensorsSeq));
-  await plain("mode auto", ob.mode("auto"));
+  await plain("mode manual", ob.mode("manual", frame));
+  for (let i = 0; i < 5; i++) await plain("manual drive", ob.manual(0.4, 0.4, frame ?? null));
+  await plain("manual stop", ob.manual(0, 0, frame ?? null));
+  await plain("mode auto", ob.mode("auto", frame));
   await plain("reward", ob.reward(1));
   await plain("punish", ob.reward(-1));
   await plain("sleep", ob.sleep(true));
@@ -79,7 +79,7 @@ async function main() {
   await control("reset weights", ob.reset("weights"));
   await plain("mode estop", ob.mode("estop"));
   await sleep(500);
-  await plain("mode auto again", ob.mode("auto"));
+  await plain("mode auto again", ob.mode("auto", frame));
   await sleep(500);
   console.log(JSON.stringify({ src: ob.src, live, seen, sent, acks }));
   await client.endAsync();

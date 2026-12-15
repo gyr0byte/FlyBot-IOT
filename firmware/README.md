@@ -22,15 +22,20 @@ Decisions: [`docs/firmware-decisions.md`](../docs/firmware-decisions.md). Summar
 | `test/` | PC tests: `test_edge_unit`, `test_crosscheck` (Python vectors), `test_messages` |
 | `tools/` | `check_config.py`, `gen_vectors.py`, `check_messages.py` |
 
-## Build and flash (tools on D:, see CLAUDE.md)
+## Standalone build on D:
+
+Use [AGENTS.md](../AGENTS.md) for Codex. The examples below assume PowerShell,
+PlatformIO Core 6.1.18, Python 3.12 and MinGW 14.3 on D:. Check each native
+exit code immediately. Run each build separately. For Task 013C follow the
+[isolation checklist](../docs/hardware-bringup.md) before any flash or power test.
+Revision 11 needs matching cloud services. The serial console cannot drive motors.
 
 ```powershell
 $env:PLATFORMIO_CORE_DIR = "D:\Tools\platformio"; $env:TMP = "D:\Tools\tmp"; $env:TEMP = "D:\Tools\tmp"
-cd firmware
-copy include\secrets.example.h include\secrets.h   # once, then fill it in
+Set-Location firmware
 D:\Tools\pio-venv\Scripts\pio run -e esp32dev            # build
-D:\Tools\pio-venv\Scripts\pio run -e esp32dev -t upload  # flash (board on USB)
-D:\Tools\pio-venv\Scripts\pio device monitor             # serial console, 115200 baud; type help
+$code = $LASTEXITCODE
+if ($code) { throw "Build failed ($code)" }
 ```
 
 PlatformIO was installed with `python -m venv D:\Tools\pio-venv` and `pip install platformio==6.1.18`
@@ -89,7 +94,10 @@ $env:PATH = "D:\Tools\pio-venv\Scripts;D:\Tools\mingw64\bin;$env:PLATFORMIO_CORE
 $sdk = "$env:PLATFORMIO_CORE_DIR\packages\framework-arduinoespressif32\tools\sdk\esp32"
 python -B tools/tls_loopback.py --synthetic-header
 pio test -e native
-pio run -e esp32dev -e production
+pio run -e esp32dev
+$code = $LASTEXITCODE
+if ($code) { throw "Bench failed ($code)" }
+pio run -e production
 g++ -std=c++14 -I include -I tools/tls_host -I "$sdk/include/mbedtls/mbedtls/include" tools/tls_host/check.cpp -o ../.tmp/verify.exe
 ../.tmp/verify.exe
 xtensa-esp32-elf-objdump -d "$sdk/lib/libmbedx509.a" > ../.tmp/baseline.asm
@@ -106,7 +114,7 @@ Random keys, certificates and build metadata change hashes. Do not ship a synthe
 ```powershell
 $env:PATH = "D:\Tools\mingw64\bin;$env:PATH"
 D:\Tools\pio-venv\Scripts\pio test -e native
-cd ..
+Set-Location ..
 sim\.venv\Scripts\python -B firmware\tools\check_messages.py   # the C++-built messages vs the Python contract
 sim\.venv\Scripts\python -B firmware\tools\check_config.py     # config.h vs edge_config.py
 ```
@@ -114,7 +122,7 @@ sim\.venv\Scripts\python -B firmware\tools\check_config.py     # config.h vs edg
 - `test_edge_unit`: tests the actuator interlock, deadline boundaries, edge logic, streams and sensing.
 - `test_crosscheck`: replays `test/vectors/` (recorded from the Python edge module) and requires identical
   results: 100 040 control steps, 15 803 sensing steps, 8 972 arithmetic and 6 000 stream vectors.
-- `test_messages`: 1 507 payloads against the Python contract's verdicts; writes 1 280 built messages to
+- `test_messages`: 1 655 payloads against the Python contract's verdicts; writes 1 280 built messages to
   `.pio/messages_out.txt` for `check_messages.py`; tests of the I/O helpers.
 
 Regenerate the vectors after any change to `sim/flybot_sim/edge.py`, `edge_sensing.py`, `edge_config.py`

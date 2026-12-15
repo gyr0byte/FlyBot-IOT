@@ -216,10 +216,11 @@ void Edge::on_authorized_mode(Mode next, int64_t now) {
 }
 
 void Edge::on_motor(const CmdMotor& msg, int64_t now, Opt<int64_t> received, bool current_context) {
+    if (!current_context) { good_count_ = 0; return; }
     if (!streams.accept(StreamKey::of(Topic::CmdMotor), msg.seq, msg.up, now)) return;
     int64_t at = received.value_or(now);
     int64_t expires = at + py_min(msg.ttl, cfg_.watchdog_ms);
-    if (!current_context || !connected_ || mode != Mode::Auto || !odour_ready_ || !valid_range(now) ||
+    if (!connected_ || mode != Mode::Auto || !odour_ready_ || !valid_range(now) ||
         state == State::Boot || state == State::Sleep || now >= expires || at < context_since_) {
         good_count_ = 0;
         return;
@@ -496,6 +497,8 @@ Wheels Edge::update(int64_t now) {
             immediate = true;
     }
 
+    demand = state == State::Cloud ? live(motor_cmd_, now) :
+             state == State::Manual ? live(manual_cmd_, now) : tgt;
     if (!motion_allowed(now)) {
         tgt = {0.0, 0.0};
         immediate = true;

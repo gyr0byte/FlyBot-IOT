@@ -42,8 +42,10 @@ class Rig:
         self.sc = sc
         self.link = FakeLink(C)
         self.sim = Simulation(sc, self.link, C, seed=seed, start=StartPos(0.6, 1.0, 0.0))
-        self.link.send("cmd/mode", {"v": 2, "seq": 0, "up": 0, "m": "manual", "src": "dash-000001"}, retained=True)
-        self.wait(8.0)                                   # boot, odour warm-up, manual mode
+        self.wait(.1)
+        self.link.send("cmd/mode", {"v": 3, "seq": 0, "up": 100, "m": "manual", "src": "dash-000001",
+                                    "bid": self.sim.bid, "rs": self.sim.last_sensors_seq})
+        self.wait(7.9)                                   # boot, odour warm-up, manual mode
 
     def wait(self, seconds: float) -> None:
         for _ in range(int(seconds * 1000) // PHYSICS_MS):

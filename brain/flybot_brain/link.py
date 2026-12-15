@@ -35,6 +35,8 @@ class BrainLink:
         self.settings = settings
         self.contract = contract
         self.brain = brain
+        self.sensor_epoch = 0
+        self.robot_bid = None
         self.inbox: queue.Queue = queue.Queue()
         self.connected = threading.Event()
         self.running = False
@@ -90,6 +92,7 @@ class BrainLink:
     def _on_disconnect(self, client, userdata, flags, reason_code, properties):
         if self.connected.is_set():
             log.warning("disconnected (%s); reconnecting", reason_code)
+        self.sensor_epoch += 1
         self.connected.clear()
 
     def _on_message(self, client, userdata, m):
@@ -117,7 +120,14 @@ class BrainLink:
         if name == "ping":                      # answer immediately (contract 3.15)
             self._publish([self.brain.pong(msg)])
             return
-        self.inbox.put((name, msg, bool(m.retain)))
+        if name == "sensors" and m.retain:
+            return
+        if name in ("sensors", "status") and self.robot_bid != msg["bid"]:
+            self.robot_bid = msg["bid"]
+            self.sensor_epoch += 1
+        if name == "cmd/mode" or name == "status" and msg["st"] == "offline":
+            self.sensor_epoch += 1
+        self.inbox.put((name, msg, bool(m.retain), self.sensor_epoch))
 
     # ------------------------------------------------------------------ worker thread
 
@@ -130,11 +140,13 @@ class BrainLink:
         to the brain first, so it can report a backlog (contract 3.9 lag)."""
         self.brain.backlog = self.inbox.qsize()
         try:
-            name, msg, retained = self.inbox.get(timeout=timeout)
+            name, msg, retained, epoch = self.inbox.get(timeout=timeout)
+            if name == "sensors" and epoch != self.sensor_epoch:
+                return
             observer = self.on_sensor_processed if name == "sensors" else None
             ticks_before = self.brain.counters["ticks"] if observer is not None else None
             outs = self.brain.handle(name, msg, retained)
-            self._publish(outs)
+            self._publish(outs, epoch)
             if observer is not None and self.brain.counters["ticks"] != ticks_before:
                 observer(msg, outs, self.brain.asleep)
         except queue.Empty:
@@ -143,11 +155,13 @@ class BrainLink:
             log.exception("error handling a message")
         self._publish(self.brain.poll())
 
-    def _publish(self, outs: list[Out]) -> None:
+    def _publish(self, outs: list[Out], epoch: int | None = None) -> None:
         for name, msg in outs:
             try:
                 payload = self.contract.encode(name, msg)
             except ContractError:
                 log.exception("NOT publishing invalid %s", name)
+                continue
+            if name == "cmd/motor" and epoch != self.sensor_epoch:
                 continue
             self.client.publish(self.contract.topic(name), payload, qos=QOS[name], retain=name in RETAIN)

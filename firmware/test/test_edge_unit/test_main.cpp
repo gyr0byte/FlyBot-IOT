@@ -7,6 +7,7 @@
 #include <cstring>
 
 #include "edge.h"
+#include "runtime.h"
 #include "actuator_gate.h"
 #include "py_compat.h"
 #include "sensing.h"
@@ -320,7 +321,7 @@ void test_estop_latch_and_stale_reflex_snapshot_with_full_queue() {
     TEST_ASSERT_TRUE(gate.receive_mode(early_stop, 100, true, streams, true));
     TEST_ASSERT_FALSE(gate.receive_mode(early_release, 200, false, streams, true));
     gate.set_link(true, FallbackWhy::MqttLost);
-    TEST_ASSERT_TRUE(gate.receive_mode(early_release, 201, false, streams));
+    TEST_ASSERT_TRUE(gate.receive_mode(early_release, 201, false, streams, true));
     TEST_ASSERT_TRUE(gate.finish_calibration(0));
     const auto queued_generation = gate.generation;
     uint64_t full_queue[64];
@@ -336,10 +337,10 @@ void test_estop_latch_and_stale_reflex_snapshot_with_full_queue() {
 
     CmdMode release{19, 2000, Mode::Auto, "bot"};
     TEST_ASSERT_FALSE(gate.receive_mode(release, 250, true, streams));  // retained AUTO
-    TEST_ASSERT_FALSE(gate.receive_mode(release, 255, false, streams)); // late live AUTO
+    TEST_ASSERT_FALSE(gate.receive_mode(release, 255, false, streams, true)); // late live AUTO
     TEST_ASSERT_FALSE(gate.permits(gate.generation));
     release.seq = 21;
-    TEST_ASSERT_TRUE(gate.receive_mode(release, 260, false, streams));
+    TEST_ASSERT_TRUE(gate.receive_mode(release, 260, false, streams, true));
     TEST_ASSERT_EQUAL_UINT64(2, gate.stop_revision);  // second stop then release before reflex ran
     for (const auto generation : full_queue) TEST_ASSERT_FALSE(gate.permits(generation));
     TEST_ASSERT_TRUE(gate.permits(gate.generation));
@@ -437,11 +438,90 @@ void test_config_has_every_simulator_field() {
     TEST_ASSERT_FALSE(c.set("no_such_field", 1.0));
 }
 
+void test_boot_bound_frame_and_authorization() {
+    int64_t at = 0xffffffffLL;
+    TEST_ASSERT_TRUE(current_frame(7, 7, at, at + 500, 500));
+    TEST_ASSERT_FALSE(current_frame(8, 7, at, at + 1, 500));
+    TEST_ASSERT_FALSE(current_frame(8, 0, at, at + 1, 500));
+    TEST_ASSERT_FALSE(current_frame(7, 7, none, at + 1, 500));
+    TEST_ASSERT_FALSE(current_frame(7, 7, at, at + 501, 500));
+    ActuatorGate gate;
+    StreamTracker streams;
+    gate.set_link(true, FallbackWhy::MqttLost);
+    CmdMode release{0, 0, Mode::Manual, "dash-000001", 7, 1};
+    TEST_ASSERT_TRUE(gate.receive_mode(release, 0, true, streams, true));
+    TEST_ASSERT_TRUE(gate.mode == Mode::Estop);
+    TEST_ASSERT_FALSE(gate.receive_mode(release, 1, false, streams, false));
+    TEST_ASSERT_TRUE(gate.receive_mode(release, 2, false, streams, true));
+}
+
+void test_partial_start_and_sustained_input() {
+    for (int failure = 0; failure < 11; ++failure) {
+        Startup state;
+        for (int i = 0; i < 11; ++i) {
+            state.record(i != failure);
+            if (i >= 7) ++state.registered;
+            if (i == 6) state.created = !state.failed;
+            TEST_ASSERT_FALSE(state.ready());
+        }
+    }
+    Startup state{4, true, false};
+    TEST_ASSERT_TRUE(state.ready());
+    int messages = 0;
+    for (int step = 1; step <= 1000; ++step) {
+        drain_inputs([] { return true; }, [&] { ++messages; });
+        TEST_ASSERT_EQUAL_INT(step * 8, messages);
+    }
+}
+
+void test_subscription_epoch_and_start_cleanup() {
+    Subscriptions s;
+    TEST_ASSERT_FALSE(s.add(-1, 0));
+    for (int i = 1; i <= 5; ++i) TEST_ASSERT_TRUE(s.add(i, i == 3 || i == 4));
+    TEST_ASSERT_FALSE(s.acknowledge(3, 128));
+    TEST_ASSERT_FALSE(s.acknowledge(3, 0));
+    TEST_ASSERT_FALSE(s.acknowledge(9, 0));
+    for (int i = 5; i > 0; --i) {
+        TEST_ASSERT_FALSE(s.ready());
+        TEST_ASSERT_TRUE(s.acknowledge(i, i == 3 || i == 4));
+    }
+    TEST_ASSERT_TRUE(s.ready());
+    TEST_ASSERT_FALSE(current_epoch(1, 2));
+    TEST_ASSERT_FALSE(current_epoch(0, 0));
+    TEST_ASSERT_TRUE(current_epoch(2, 2));
+    for (int fail = 0; fail <= 3; ++fail) {
+        int count = 0;
+        int* client = fail ? &count : nullptr;
+        bool started = start_client(client, [&] { return fail != 1; }, [&] { return fail != 2; },
+                                    [&] { ++count; });
+        TEST_ASSERT_EQUAL(fail == 3, started);
+        TEST_ASSERT_EQUAL(started, client != nullptr);
+        TEST_ASSERT_EQUAL_INT(fail == 1 || fail == 2, count);
+    }
+}
+
+void test_telemetry_and_inhibited_pwm() {
+    TEST_ASSERT_FALSE(fresh_telemetry(1, 2, 1, 50));
+    TEST_ASSERT_FALSE(fresh_telemetry(1, 1, 50, 50));
+    TEST_ASSERT_TRUE(fresh_telemetry(1, 1, 49, 50));
+    Output out{{.8, .8}, {.2, .2}, {}, {51, 51}};
+    out.enable(true);
+    TEST_ASSERT_EQUAL_DOUBLE(.2, out.authorized.l);
+    out.enable(false);
+    TEST_ASSERT_FALSE(out.standby_high);
+    TEST_ASSERT_EQUAL_DOUBLE(0, out.authorized.l);
+    TEST_ASSERT_EQUAL_DOUBLE(51, out.pwm.l);
+}
+
 void setUp() {}
 void tearDown() {}
 
 int main() {
     UNITY_BEGIN();
+    RUN_TEST(test_boot_bound_frame_and_authorization);
+    RUN_TEST(test_partial_start_and_sustained_input);
+    RUN_TEST(test_subscription_epoch_and_start_cleanup);
+    RUN_TEST(test_telemetry_and_inhibited_pwm);
     RUN_TEST(test_py_round_matches_python);
     RUN_TEST(test_neumaier_sum_matches_python_312);
     RUN_TEST(test_streams_duplicates_loss_wrap_reboot_idle);

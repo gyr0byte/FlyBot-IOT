@@ -25,12 +25,12 @@ class ObservedSimulation(Simulation):
     pending = None
 
     def handle(self, item):
-        before = self.edge.last_valid_manual
+        before = self.edge.manual_cmd
         super().handle(item)
-        if item[:2] == ("msg", "cmd/manual") and self.edge.last_valid_manual != before:
+        if item[:2] == ("msg", "cmd/manual") and self.edge.manual_cmd is not before:
             msg = item[2]
             self.pending = msg if msg["l"] or msg["r"] else None
-            record(kind="manual", msg=msg, state=self.edge.state, sensor_seq=self.last_sensors_seq)
+            record(kind="manual", msg=msg, state=self.edge.state, sensor_seq=self.last_sensors_seq, bid=self.bid)
         if item[:2] == ("msg", "cmd/mode") and item[2]["m"] == "estop":
             record(kind="estop", msg=item[2], state=self.edge.state)
 

@@ -1,7 +1,7 @@
 import { strict as assert } from "node:assert";
 import { randomBytes } from "node:crypto";
 import { test } from "node:test";
-import { parseIntent, validCommand } from "../lib/commands.ts";
+import { parseIntent, validCommand, validSensor } from "../lib/commands.ts";
 import { Outbox } from "../lib/contract.ts";
 import { activeSession, makeSession, revoke, sessionCurrent, SESSION_HOURS } from "../lib/session.ts";
 
@@ -16,14 +16,22 @@ test("HTTP intent allows command fields and rejects broker metadata and unknown 
   assert.equal(parseIntent({ ...intent, order: Infinity }), null);
 });
 
-test("each command is checked against revision 10 schemas", () => {
+test("only complete sensor frames can supply movement metadata", () => {
+  const frame = { v: 2, seq: 0, bid: 1, up: 0, ol: null, or: null, d: 42, lt: null, bat: 7 };
+  assert.ok(validSensor(frame));
+  for (const bad of [{ bid: 0 }, { bid: 1.5 }, { seq: -1 }, { up: Infinity }, { extra: 2 }, { d: 999 }])
+    assert.equal(validSensor({ ...frame, ...bad }), false);
+  assert.equal(validSensor({ seq: 1, bid: 1 }), false);
+});
+
+test("each command is checked against revision 11 schemas", () => {
   const out = new Outbox("dash-012345");
-  for (const msg of [out.manual(.2, -.6, 3), out.mode("estop"), out.reward(1), out.sleep(true),
+  for (const msg of [out.manual(.2, -.6, { bid: 4, seq: 3 }), out.mode("estop"), out.reward(1), out.sleep(true),
     out.lesion("mb", true), out.setState({ hun: .5 }), out.save("trial"), out.load(), out.reset("all"), out.param("ctrl", "neural")]) {
     assert.ok(validCommand(msg.topic, msg.msg));
     assert.equal(validCommand(msg.topic, { ...msg.msg, retained: true }), false);
   }
-  const manual = out.manual(.2, -.6, 3);
+  const manual = out.manual(.2, -.6, { bid: 4, seq: 3 });
   for (const l of [-1.01, Infinity, NaN, ".4"]) assert.equal(validCommand(manual.topic, { ...manual.msg, l }), false);
   const state = out.setState({ hun: .5 });
   assert.equal(validCommand(state.topic, { ...state.msg, c: "reset", what: "all" }), false);

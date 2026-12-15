@@ -50,8 +50,6 @@ cfg battery_low_v 401b333333333333
 cfg battery_cutoff_v 401999999999999a
 link 0 1
 chk boot auto 1
-mode 0 1 auto bot 7 999
-chk boot auto 1
 dist 0 4052917c8a58d12a 4052917c8a58d12a
 chk boot auto 1
 bat 0 402063b7c7c11ec3
@@ -1512,8 +1510,6 @@ bat 5000 4020653155034ec3
 chk boot auto 0
 U 5000 0000000000000000 0000000000000000 cloud auto 1 0000000000000000
 clr
-chk cloud auto 0
-stale_motor 5005 0 17350
 chk cloud auto 0
 U 5005 0000000000000000 0000000000000000 cloud auto 0 0000000000000000
 u 5010
@@ -3773,8 +3769,6 @@ chk cloud auto 0
 bat 11800 40202e97e32866af
 chk cloud auto 0
 u 11800
-stale_motor 11805 135 24150
-chk cloud auto 0
 u 11805
 u 11810
 u 11815
@@ -4367,8 +4361,6 @@ chk cloud auto 0
 bat 13600 40205eb0fc190135
 chk cloud auto 0
 u 13600
-stale_motor 13605 169 25950
-chk cloud auto 0
 u 13605
 u 13610
 u 13615
@@ -5091,8 +5083,6 @@ chk cloud auto 0
 bat 15800 40205c95adacb4ba
 chk cloud auto 0
 u 15800
-stale_motor 15805 210 28150
-chk cloud auto 0
 u 15805
 u 15810
 u 15815
@@ -6691,8 +6681,6 @@ chk cloud auto 0
 bat 20600 4020230eaa7c6721
 chk cloud auto 0
 U 20600 0000000000000000 0000000000000000 cloud auto 0 0000000000000000
-stale_motor 20605 304 32950
-chk cloud auto 0
 u 20605
 u 20610
 u 20615
@@ -6887,8 +6875,6 @@ chk cloud auto 0
 bat 21200 402032346fc6edfa
 chk cloud auto 0
 U 21200 0000000000000000 0000000000000000 cloud auto 0 0000000000000000
-stale_motor 21205 315 33550
-chk cloud auto 0
 u 21205
 u 21210
 u 21215
@@ -7545,8 +7531,6 @@ chk cloud auto 0
 bat 23200 40202c563b4812ff
 chk cloud auto 0
 u 23200
-stale_motor 23205 352 35550
-chk cloud auto 0
 u 23205
 u 23210
 u 23215
@@ -8071,8 +8055,6 @@ chk cloud auto 0
 bat 24800 40203322ad11bb6a
 chk cloud auto 0
 U 24800 0000000000000000 0000000000000000 cloud auto 0 0000000000000000
-stale_motor 24805 383 37150
-chk cloud auto 0
 u 24805
 u 24810
 u 24815
@@ -9788,4 +9770,4 @@ u 29980
 u 29985
 u 29990
 u 29995
-end 2 0 16 2 0 0 2 0
+end 2 0 16 2 0 7 2 0

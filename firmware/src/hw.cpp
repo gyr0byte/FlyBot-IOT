@@ -48,7 +48,7 @@ void IRAM_ATTR echo_isr() {
 void IRAM_ATTR enc_left_isr() { ++g_enc_left; }
 void IRAM_ATTR enc_right_isr() { ++g_enc_right; }
 
-void motor_one(int ch, int in1, int in2, double v, bool invert, double trim) {
+double motor_one(int ch, int in1, int in2, double v, bool invert, double trim) {
     if (invert) v = -v;
     double a = std::fabs(v) * trim;
     if (a > 0.0 && MOTOR_MIN_DUTY > 0.0) a = MOTOR_MIN_DUTY + (1.0 - MOTOR_MIN_DUTY) * a;
@@ -63,6 +63,7 @@ void motor_one(int ch, int in1, int in2, double v, bool invert, double trim) {
         digitalWrite(in2, v < 0 ? HIGH : LOW);
     }
     ledcWrite(ch, duty);
+    return v < 0 ? -double(duty) : double(duty);
 }
 
 }  // namespace
@@ -171,9 +172,10 @@ bool us_poll(Opt<double>& cm, int64_t& echo_end_us) {
 
 // ---------------------------------------------------------------------------- outputs
 
-void motor_pwm(Wheels wheels) {
-    motor_one(kChLeft, PIN_MOTOR_AIN1, PIN_MOTOR_AIN2, wheels.l, MOTOR_LEFT_INVERT, MOTOR_TRIM_LEFT);
-    motor_one(kChRight, PIN_MOTOR_BIN1, PIN_MOTOR_BIN2, wheels.r, MOTOR_RIGHT_INVERT, MOTOR_TRIM_RIGHT);
+flybot::Wheels motor_pwm(Wheels wheels) {
+    double left = motor_one(kChLeft, PIN_MOTOR_AIN1, PIN_MOTOR_AIN2, wheels.l, MOTOR_LEFT_INVERT, MOTOR_TRIM_LEFT);
+    double right = motor_one(kChRight, PIN_MOTOR_BIN1, PIN_MOTOR_BIN2, wheels.r, MOTOR_RIGHT_INVERT, MOTOR_TRIM_RIGHT);
+    return {left, right};
 }
 
 void motor_standby(bool enable) {

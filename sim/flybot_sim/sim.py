@@ -17,7 +17,7 @@ import numpy as np
 
 from . import FIRMWARE_VERSION
 from .config import Scenario, StartPos
-from flybot_contract import ROBOT_TOPICS, Contract, ContractError, Outbox
+from flybot_contract import ROBOT_TOPICS, Contract, ContractError, Outbox, StreamTracker
 from .edge import BOOT, CLOUD, ESCAPE, FALLBACK, MODE_AUTO, Edge
 from .edge_config import EdgeConfig
 from .edge_sensing import BatteryMonitor, DistanceFilter, OdourChannel
@@ -72,6 +72,7 @@ class Simulation:
         self.threat_next: dict[int, int] = {}          # threat index -> next launch (robot ms), while inside
         self.last_sensors_seq: int | None = None       # experiments wait until the brain has used it
         self.last_sleep_reply: tuple[int, int] | None = None
+        self.rejected_movement = 0
         self.last_motor_reply: int | None = None
         self.robot = Robot(sc.robot, Pose(sp.x, sp.y, math.radians(sp.heading_deg)), rngs[1])
         self.odour = [OdourSensor(sc.odour, +1, rngs[2]), OdourSensor(sc.odour, -1, rngs[3])]
@@ -80,6 +81,7 @@ class Simulation:
         self.battery = Battery(sc.battery, rngs[6])
 
         self.cfg = EdgeConfig.with_overrides(sc.edge)
+        self.delivered = StreamTracker(self.cfg.stream_idle_forget_ms)
         self.edge = Edge(self.cfg, random.Random(int(rngs[7].integers(2 ** 31))).random)
         self.odour_ch = [OdourChannel(self.cfg), OdourChannel(self.cfg)]
         self.dist_filter = DistanceFilter(self.cfg)
@@ -150,25 +152,49 @@ class Simulation:
                 self._publish("events", e="boot", rst="power_on", fw=FIRMWARE_VERSION)
             return
         if kind == "invalid":
+            if item[1] == "cmd/mode":  # includes retained revision 10 emergency stop
+                self._stop_mode()
             e.on_invalid(item[1])
             return
         _, name, msg, retained = item
         if retained and name != "cmd/mode":
             return
-        if name == "cmd/motor":
+        # Count transport gaps independently from edge authorization and expiry.
+        if name.startswith("cmd/") and (name not in ("cmd/motor", "cmd/manual") or msg["bid"] in (0, self.bid)):
+            track = self.delivered.remember if retained else self.delivered.accept
+            track((name, msg.get("src")), msg["seq"], msg["up"], t)
+        if name == "cmd/motor" and msg["bid"] == self.bid and msg["rs"] in self.sent_sensors:
+            # Delivery is independent of whether a transition now inhibits application.
             self.last_motor_reply = msg["rs"]
             self.m.motor_cmds += 1
-            sent = self.sent_sensors.pop(msg["rs"], None)       # count the first answer only
-            if sent is not None:
-                rt = (time.perf_counter() - sent[1]) * 1000 if self.lockstep else t - sent[0]
-                self.m.crtts.append((t, rt))
-            e.on_motor(msg, t, current_context=self._current_sensor(msg["rs"], t))
+            issued, wall = self.sent_sensors.pop(msg["rs"])
+            rt = (time.perf_counter() - wall) * 1000 if self.lockstep else t - issued
+            self.m.crtts.append((t, rt))
+        if name in ("cmd/motor", "cmd/manual"):
+            if msg["bid"] != self.bid or not self._current_sensor(msg["rs"], t):
+                if msg["l"] == msg["r"] == 0 and e.mode == ("auto" if name == "cmd/motor" else "manual"):
+                    e.invalidate_motion(t)
+                    e.auto_authorized = e.initial_auto_allowed = False
+                    e._leave_fallback(CLOUD, t)
+                else:
+                    self.rejected_movement += 1
+                return
+        if name == "cmd/motor":
+            e.on_motor(msg, t)
         elif name == "cmd/manual":
-            if self._current_sensor(msg["rs"], t):
-                e.on_manual(msg, t)
+            e.on_manual(msg, t)
         elif name == "cmd/mode":
-            if e.connected:
+            if msg["m"] == "estop":
                 e.on_mode(msg, t, retained)
+                self.recent_sensors.clear()
+            elif retained:
+                if not e.mode_known:
+                    self._stop_mode()
+            elif msg["bid"] == self.bid and self._current_sensor(msg["rs"], t):
+                before = e.mode
+                e.on_mode(msg, t)
+                if e.mode != before:
+                    self.recent_sensors.clear()
         elif name == "cmd/sleep":
             before = e.streams.dropped
             e.on_sleep(msg, t)
@@ -180,6 +206,10 @@ class Simulation:
                 self.m.pongs += 1
                 rt = (time.perf_counter() - sent[1]) * 1000 if self.lockstep else t - msg["pu"]
                 self.m.rtts.append((t, rt))
+
+    def _stop_mode(self):
+        self.edge.on_mode(dict(src="bot", seq=0, up=0, m="estop"), self.t_ms, retained=True)
+        self.recent_sensors.clear()
 
     def _current_sensor(self, seq: int, now: int) -> bool:
         sent = self.recent_sensors.get(seq)
@@ -352,7 +382,7 @@ class Simulation:
     def lost_messages(self) -> int:
         """Gaps in incoming command streams + pings older than 2 s that never got a pong."""
         stale_pings = sum(1 for t0, _ in self.pings.values() if self.t_ms - t0 > 2000)
-        return self.edge.streams.lost + stale_pings
+        return self.delivered.lost + stale_pings
 
     def _threats(self, t: int) -> None:
         """Scenario threats (5.7) and the closest approach to the target."""

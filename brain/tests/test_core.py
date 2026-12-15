@@ -208,10 +208,10 @@ def test_stale_after_250ms_is_silent_and_reported_then_recovers():
 
 def test_paused_unless_mode_is_auto():
     b, wall = make()
-    b.handle("cmd/mode", {"v": 2, "seq": 4, "up": 1, "m": "manual", "src": D}, retained=True)
+    b.handle("cmd/mode", {"v": 3, "bid": 7, "rs": 0, "seq": 4, "up": 1, "m": "manual", "src": D}, retained=True)
     outs = feed(b, wall, 3)
     assert "cmd/motor" not in names(outs) and b.dec == "paused"
-    b.handle("cmd/mode", {"v": 2, "seq": 5, "up": 2, "m": "auto", "src": D})
+    b.handle("cmd/mode", {"v": 3, "bid": 7, "rs": 0, "seq": 5, "up": 2, "m": "auto", "src": D})
     assert only(feed(b, wall, 1, start_seq=3, start_up=1150), "cmd/motor")
 
 
@@ -343,12 +343,30 @@ def test_link_validates_incoming_and_answers_ping_at_once():
     link._on_message(None, None, fake_msg("sensors", b'{"v":2,"seq":1,"up":1,"bid":2847193551,"ol":2,"or":0,"d":null,"lt":null,"bat":7}'))
     link._on_message(None, None, fake_msg("sensors", b"garbage"))
     assert link.invalid_in == 2 and link.inbox.empty()
-    link._on_message(None, None, fake_msg("cmd/motor", b'{"v":1,"seq":1,"up":1,"l":0,"r":0,"ttl":300,"rs":0}'))
+    link._on_message(None, None, fake_msg("cmd/motor", b'{"v":2,"bid":7,"seq":1,"up":1,"l":0,"r":0,"ttl":300,"rs":0}'))
     assert link.inbox.empty()                                 # our own topic: ignored
     link._on_message(None, None, fake_msg("ping", b'{"v":2,"seq":3,"up":99,"bid":2847193551}'))
     assert sent and sent[0][0] == C.topic("pong") and b'"ps":3' in sent[0][1]
     link._on_message(None, None, fake_msg("sensors", b'{"v":2,"seq":1,"up":1,"bid":2847193551,"ol":0.1,"or":0,"d":null,"lt":null,"bat":7}'))
     assert link.inbox.qsize() == 1
+
+
+def test_queued_sensor_is_discarded_on_reboot_or_disconnect():
+    b, _ = make()
+    link = BrainLink(MqttSettings("127.0.0.1", 1883, "brain", "x"), C, b)
+    sent = []
+    link.client.publish = lambda topic, payload, **kwargs: sent.append((topic, payload))
+    for boot in (7, 8):
+        link._on_message(None, None, fake_msg("sensors", C.encode("sensors", sensors(4, 1000, bid=boot))))
+    link._work_once(0)
+    assert not sent
+    link._work_once(0)
+    assert [C.decode("cmd/motor", p)["bid"] for t, p in sent if t == C.topic("cmd/motor")] == [8]
+    sent.clear()
+    link._on_message(None, None, fake_msg("sensors", C.encode("sensors", sensors(5, 1050, bid=8))))
+    link._on_disconnect(None, None, None, None, None)
+    link._work_once(0)
+    assert not sent
 
 
 def test_last_will_is_brain_status_offline():
@@ -396,5 +414,6 @@ def test_quick_reboot_is_detected_by_boot_id_even_when_up_rises():
     b, wall = make()
     feed(b, wall, 3, start_seq=30, start_up=1500)            # robot ran 1.6 s ...
     outs = b.handle("sensors", sensors(0, 1800, bid=77))      # ... rebooted fast: up higher, seq lower
+    assert only(outs, "cmd/motor")[0]["bid"] == 77
     assert only(outs, "cmd/motor")[0]["rs"] == 0 and b.counters["reboots"] == 1
     assert b.ctrl.inputs[-1].dt_ms == 0

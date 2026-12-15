@@ -17,8 +17,8 @@ export const SUBSCRIBE = [
 
 // What the dashboard publishes: schema version, QoS and retain flag per topic (contract section 1).
 export const PUBLISH = {
-  "cmd/mode": { v: 2, qos: 1, retain: true },
-  "cmd/manual": { v: 2, qos: 0, retain: false },
+  "cmd/mode": { v: 3, qos: 1, retain: true },
+  "cmd/manual": { v: 3, qos: 0, retain: false },
   reward: { v: 3, qos: 1, retain: false },
   "brain/control": { v: 4, qos: 1, retain: false },
   "brain/sleep": { v: 2, qos: 1, retain: false },
@@ -79,14 +79,14 @@ export class Outbox {
     return { topic: t, msg: { v: spec.v, seq: s, up, ...fields, src: this.src }, qos: spec.qos, retain: spec.retain };
   }
 
-  mode(m: Mode): Outgoing {
-    return this.build("cmd/mode", { m });
+  mode(m: Mode, frame?: { bid: number; seq: number }): Outgoing {
+    return this.build("cmd/mode", { m, bid: frame?.bid ?? 0, rs: frame?.seq ?? 0 });
   }
 
   /** Manual drive (10 Hz while held). rs = seq of the newest sensors message this tab has seen. */
-  manual(l: number, r: number, rs: number | null, ttl = 300): Outgoing {
+  manual(l: number, r: number, frame: { bid: number; seq: number } | null, ttl = 300): Outgoing {
     return this.build("cmd/manual", { l: round(clamp(l, -1, 1), 2), r: round(clamp(r, -1, 1), 2),
-      ttl: Math.round(clamp(ttl, 50, 1000)), rs: rs ?? 0 });
+      ttl: Math.round(clamp(ttl, 50, 1000)), bid: frame?.bid ?? 0, rs: frame?.seq ?? 0 });
   }
 
   reward(r: 1 | -1): Outgoing {

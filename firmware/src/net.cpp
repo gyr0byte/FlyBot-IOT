@@ -31,7 +31,12 @@ char g_lwt_topic[48];
 char g_lwt[96];
 char g_prefix[16];          // "flybot/01/"
 std::atomic<bool> g_mqtt_up{false};
-int g_mode_subscription = -1;  // owned by the MQTT event task
+static_assert(static_cast<int>(msg::In::kCount) == 5, "review required subscriptions");
+Subscriptions subscriptions;
+std::atomic<uint32_t> active_epoch{0};
+std::atomic<bool> recycle{false}, shutdown_requested{false};
+uint32_t epoch_counter = 0;
+int64_t deadline = 0, retry_at = 0;
 bool g_mqtt_started = false;
 bool g_boot_event_sent = false;
 msg::SeqCounter g_seq;      // events, status, reward, ping (sensors has its own, in the sensor task)
@@ -47,7 +52,9 @@ bool publish(const char* suffix, const char* payload, size_t len, int qos, bool 
     if (!g_client || !g_mqtt_up || len == 0) return false;
     char t[48];
     topic(t, sizeof t, suffix);
-    // enqueue: never blocks on the network; the esp-mqtt task sends it.
+    // Only comms calls this. Never store QoS 0 for retransmission.
+    if (!qos) return esp_mqtt_client_publish(g_client, t, payload, len, 0, 0) >= 0;
+    if (esp_mqtt_client_get_outbox_size(g_client) > 8192) { drop_output(); return false; }
     return esp_mqtt_client_enqueue(g_client, t, payload, static_cast<int>(len), qos, retain ? 1 : 0, true) >= 0;
 }
 
@@ -55,6 +62,7 @@ void ring_push(msg::Out t, const char* payload) {
     if (g_ring_n == EVENT_QUEUE_LEN) {  // full: the oldest goes (receivers see a seq gap)
         g_ring_head = (g_ring_head + 1) % EVENT_QUEUE_LEN;
         --g_ring_n;
+        drop_output();
     }
     int i = (g_ring_head + g_ring_n) % EVENT_QUEUE_LEN;
     strncpy(g_ring[i], payload, msg::kMaxPayload - 1);
@@ -111,7 +119,7 @@ void handle_data(esp_mqtt_event_handle_t e) {
             CmdMode mode{};
             p = msg::parse_mode(e->data, e->data_len, mode);
             if (p == msg::Parse::Ok) {
-                receive_mode(mode, now, e->retain, g_mode_subscription > 0 && g_mqtt_up);
+                receive_mode(mode, now, e->retain);
                 return;
             }
             break;
@@ -134,6 +142,7 @@ void handle_data(esp_mqtt_event_handle_t e) {
         default: return;
     }
     if (p != msg::Parse::Ok) {
+        if (which == msg::In::CmdMode) latch_stop();  // includes legacy E-STOP
         portENTER_CRITICAL(&g_lock);
         ++(p == msg::Parse::UnknownVersion ? g_shared.unknown_version : g_shared.invalid_in);
         portEXIT_CRITICAL(&g_lock);
@@ -146,47 +155,43 @@ void handle_data(esp_mqtt_event_handle_t e) {
     receive_command(in);
 }
 
-void mqtt_event(void*, esp_event_base_t, int32_t id, void* data) {
+void lost() {
+    active_epoch = 0;
+    g_mqtt_up = false;
+    set_link(false, WiFi.status() == WL_CONNECTED ? FallbackWhy::MqttLost : FallbackWhy::WifiLost);
+    recycle = true;
+}
+
+void mqtt_event(void* arg, esp_event_base_t, int32_t id, void* data) {
     auto* e = static_cast<esp_mqtt_event_handle_t>(data);
+    const uint32_t epoch = reinterpret_cast<uintptr_t>(arg);
+    if (!current_epoch(epoch, active_epoch.load()) || !e || e->client != g_client) return;
     char t[48];
     switch (static_cast<esp_mqtt_event_id_t>(id)) {
-        case MQTT_EVENT_BEFORE_CONNECT:
-            refresh_lwt();
-            esp_mqtt_set_config(g_client, &g_mcfg);  // the new last will is used for this connection
-            break;
         case MQTT_EVENT_CONNECTED:
-            g_mode_subscription = -1;
             for (int i = 0; i < static_cast<int>(msg::In::kCount); ++i) {
                 msg::In which = static_cast<msg::In>(i);
                 topic(t, sizeof t, msg::topic_suffix(which));
-                bool q1 = which == msg::In::CmdMode || which == msg::In::CmdSleep;
-                int id = esp_mqtt_client_subscribe(g_client, t, q1 ? 1 : 0);
-                if (which == msg::In::CmdMode) g_mode_subscription = id;
-            }
-            g_mqtt_up = true;
-            g_status_request = true;
-            Serial.println("[mqtt] connected");
-            if (g_mode_subscription <= 0) Serial.println("[mqtt] mode subscription unavailable");
-            break;
-        case MQTT_EVENT_SUBSCRIBED:
-            if (g_mode_subscription > 0 && e->msg_id == g_mode_subscription) {
-                g_mode_subscription = -1;
-                // One MQTT 3.1.1 topic per SUBSCRIBE. The mode topic requires QoS 1.
-                if (g_mqtt_up && e->data && e->data_len == 1 && e->data[0] == 1) {
-                    set_link(true, FallbackWhy::MqttLost);
-                    if (!g_mqtt_up) set_link(false, FallbackWhy::WifiLost);
-                } else {
-                    Serial.println("[mqtt] mode subscription rejected");
+                int qos = which == msg::In::CmdMode || which == msg::In::CmdSleep;
+                if (!subscriptions.add(esp_mqtt_client_subscribe(g_client, t, qos), qos)) {
+                    lost();
+                    return;
                 }
             }
             break;
-        case MQTT_EVENT_DISCONNECTED: {
-            g_mode_subscription = -1;
-            bool was_up = g_mqtt_up.exchange(false);
-            set_link(false, WiFi.status() == WL_CONNECTED ? FallbackWhy::MqttLost : FallbackWhy::WifiLost);
-            if (was_up) Serial.println("[mqtt] disconnected");
+        case MQTT_EVENT_SUBSCRIBED:
+            if (!e->data || e->data_len != 1 || !subscriptions.acknowledge(e->msg_id, e->data[0])) {
+                lost();
+            } else if (subscriptions.ready() && !g_mqtt_up && WiFi.status() == WL_CONNECTED) {
+                set_link(true, FallbackWhy::MqttLost);
+                g_mqtt_up = true;
+                g_status_request = true;
+                if (epoch != active_epoch) lost();
+            }
             break;
-        }
+        case MQTT_EVENT_DISCONNECTED:
+            lost();
+            break;
         case MQTT_EVENT_DATA:
             handle_data(e);
             break;
@@ -198,6 +203,7 @@ void mqtt_event(void*, esp_event_base_t, int32_t id, void* data) {
             if (e->error_handle && e->error_handle->error_type == MQTT_ERROR_TYPE_CONNECTION_REFUSED)
                 Serial.printf("[mqtt] broker refused the connection (code %d): user/password?\n",
                               e->error_handle->connect_return_code);
+            lost();
             break;
         default:
             break;
@@ -230,8 +236,8 @@ bool mqtt_start() {
     g_mcfg.lwt_topic = g_lwt_topic;
     g_mcfg.lwt_qos = 1;
     g_mcfg.lwt_retain = 1;
-    g_mcfg.reconnect_timeout_ms = 2000;
-    g_mcfg.network_timeout_ms = 5000;
+    g_mcfg.disable_auto_reconnect = true;
+    g_mcfg.network_timeout_ms = 1500;
     g_mcfg.task_prio = 5;
     g_mcfg.buffer_size = 1024;
     if (g_set.tls) {
@@ -240,9 +246,21 @@ bool mqtt_start() {
     }
     refresh_lwt();
     g_client = esp_mqtt_client_init(&g_mcfg);
-    if (!g_client) return false;
-    esp_mqtt_client_register_event(g_client, MQTT_EVENT_ANY, mqtt_event, nullptr);
-    if (esp_mqtt_client_start(g_client) != ESP_OK) return false;
+    subscriptions = {};
+    if (++epoch_counter == 0) ++epoch_counter;
+    active_epoch = epoch_counter;
+    deadline = now_ms() + 10000;
+    if (!start_client(g_client,
+            [] { return esp_mqtt_client_register_event(g_client, MQTT_EVENT_ANY, mqtt_event,
+                         reinterpret_cast<void*>(epoch_counter)) == ESP_OK; },
+            [] { return esp_mqtt_client_start(g_client) == ESP_OK; },
+            [] {
+                active_epoch = 0;
+                if (esp_mqtt_client_destroy(g_client) != ESP_OK) request_portal();
+            })) {
+        active_epoch = 0;
+        return false;
+    }
     Serial.printf("[mqtt] connecting to %s as %s\n", g_uri, g_set.user);
     return true;
 }
@@ -260,6 +278,7 @@ void publish_status(int64_t now) {
     msg::Header h{g_seq.peek(msg::Out::Status), now, g_bid};
     size_t n = msg::build_status(buf, sizeof buf, h, info);
     if (publish("status", buf, n, 1, true)) g_seq.next(msg::Out::Status);
+    else g_status_request = true;
 }
 
 void publish_ping(int64_t now) {
@@ -289,7 +308,7 @@ void queue_outgoing(const Outgoing& o) {
 }  // namespace
 
 void comms_task(void*) {
-    esp_task_wdt_add(nullptr);
+    register_task();
     if (!settings_load(g_set)) {
         Serial.println("[config] invalid settings, inhibited");
         request_portal();
@@ -309,14 +328,19 @@ void comms_task(void*) {
 #endif
 
     for (;;) {
-        esp_task_wdt_reset();
+        feed_watchdog();
         int64_t now = now_ms();
 
 #ifdef FLYBOT_PRODUCTION
         if (g_mqtt_started && !clock_ready()) request_portal();  // terminal inhibit, no HTTP
 #endif
         if (portal_requested() && !portal::active()) {
-            if (g_client) esp_mqtt_client_stop(g_client);
+            active_epoch = 0;
+            if (g_client) {
+                if (g_mqtt_up) publish("status", g_lwt, strlen(g_lwt), 1, true);
+                esp_mqtt_client_stop(g_client);
+                g_mqtt_up = false;
+            }
             portal::start();
         }
         if (portal::active()) {
@@ -344,7 +368,7 @@ void comms_task(void*) {
 #endif
             } else {
                 Serial.println("[wifi] lost");
-                if (g_mqtt_up.exchange(false)) set_link(false, FallbackWhy::WifiLost);
+                if (g_client) lost();
                 wifi_retry_at = now + wifi_backoff;
             }
         }
@@ -362,8 +386,37 @@ void comms_task(void*) {
             }
         }
 
-        // ---- MQTT (esp-mqtt reconnects by itself while Wi-Fi is up)
-        if (wifi_up && !g_mqtt_started) g_mqtt_started = mqtt_start();
+        // A client owns one connection only. Destroy joins its task before reuse.
+        if (g_client && (recycle || (!g_mqtt_up && now >= deadline))) {
+            lost();
+            if (esp_mqtt_client_destroy(g_client) != ESP_OK) {
+                request_portal();
+                continue;
+            }
+            g_client = nullptr;
+            g_mqtt_started = false;
+            recycle = false;
+            retry_at = now + 2000;
+            portENTER_CRITICAL(&g_lock);
+            ++g_shared.retries;
+            portEXIT_CRITICAL(&g_lock);
+        }
+        if (wifi_up && !g_client && now >= retry_at) {
+            retry_at = now + 2000;
+            g_mqtt_started = mqtt_start();
+        }
+        if (shutdown_requested) {
+            if (g_mqtt_up) publish("status", g_lwt, strlen(g_lwt), 1, true);
+            vTaskDelay(pdMS_TO_TICKS(500));
+            continue;
+        }
+        Sample sample;
+        if (g_mqtt_up && take_sample(sample) && !publish("sensors", sample.payload, sample.len, 0, false)) {
+            portENTER_CRITICAL(&g_lock);
+            g_sent.forget(sample.seq);
+            ++g_shared.telemetry_drops;
+            portEXIT_CRITICAL(&g_lock);
+        }
 
         portENTER_CRITICAL(&g_lock);
         g_shared.wifi_up = wifi_up;
@@ -372,7 +425,7 @@ void comms_task(void*) {
 
         // ---- outgoing
         Outgoing o;
-        while (xQueueReceive(g_out, &o, 0) == pdTRUE) queue_outgoing(o);
+        for (int i = 0; i < 32 && xQueueReceive(g_out, &o, 0) == pdTRUE; ++i) queue_outgoing(o);
         if (g_mqtt_up) {
             if (!g_boot_event_sent) {  // once per boot, on the first connection
                 char buf[msg::kMaxPayload];
@@ -381,8 +434,7 @@ void comms_task(void*) {
                 g_boot_event_sent = true;
             }
             ring_flush();
-            if (g_status_request || now >= next_status) {
-                g_status_request = false;
+            if (g_status_request.exchange(false) || now >= next_status) {
                 publish_status(now);
                 next_status = now + STATUS_PERIOD_MS;
             }
@@ -395,18 +447,8 @@ void comms_task(void*) {
     }
 }
 
-// Publishing for the sensor task (sensors) and the console (clean shutdown).
-bool publish_now(const char* suffix, const char* payload, size_t len, int qos, bool retain) {
-    return publish(suffix, payload, len, qos, retain);
-}
-
 bool mqtt_connected() { return g_mqtt_up; }
 
-void announce_offline() {  // a clean shutdown publishes the last will itself (contract 3.3)
-    char buf[96];
-    msg::Header h{0, now_ms(), g_bid};
-    size_t n = msg::build_offline(buf, sizeof buf, h);
-    publish("status", buf, n, 1, true);
-}
+void announce_offline() { shutdown_requested = true; }
 
 }  // namespace app

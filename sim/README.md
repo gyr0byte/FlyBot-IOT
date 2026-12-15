@@ -55,7 +55,7 @@ together with the real brain. It also answers pings.
 ## Faster than real time: lockstep (contract §7.1)
 
 In lockstep the simulator publishes `sensors` with `seq = n`, waits for the `cmd/motor` with
-`rs = n`, then simulates the next 50 ms at once. With the test driver that is about
+the same boot ID and `rs = n`, then simulates the next 50 ms at once. With the test driver that is about
 **20× real time**: 8 one-minute trials take about 21 s.
 - **Motor waits:** manual, e-stop and sleep cancel the motor-response wait. The awake wait is
   bounded at 100 ms in interactive runs and 2 s in batch and experiment runs. A timeout lets the

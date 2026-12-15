@@ -201,7 +201,8 @@ class Logger:
         if not retained and not offline:         # retained = current state; the offline last will is fixed
                                                  # at connect (seq 0, contract 3.3 / 3.9): not stream steps
             before = (self.streams.lost, self.streams.dropped)
-            self.streams.accept((name, sender), msg["seq"], msg["up"], int(ts * 1000), bid=msg.get("bid"))
+            sender_bid = None if name.startswith("cmd/") else msg.get("bid")
+            self.streams.accept((name, sender), msg["seq"], msg["up"], int(ts * 1000), bid=sender_bid)
             c[2] += self.streams.lost - before[0]
             c[3] += self.streams.dropped - before[1]
         self._write(name, msg, sender, ts)
@@ -210,7 +211,8 @@ class Logger:
     def _write(self, name: str, m: dict, sender: str, ts: float) -> None:
         ins = self.con.execute
         up, seq, bid = m.get("up"), m.get("seq"), m.get("bid")
-        rest = lambda *drop: json.dumps({k: v for k, v in m.items() if k not in ("v", "seq", "up", "bid") + drop})  # noqa: E731
+        header = ("v", "seq", "up") if name == "cmd/mode" else ("v", "seq", "up", "bid")
+        rest = lambda *drop: json.dumps({k: v for k, v in m.items() if k not in header + drop})  # noqa: E731
         if name == "sensors":
             ins("INSERT INTO sensors (ts, up, bid, seq, ol, orr, d, lt, bat) VALUES (?,?,?,?,?,?,?,?,?)",
                 (ts, up, bid, seq, m["ol"], m["or"], m["d"], m["lt"], m["bat"]))
@@ -223,7 +225,7 @@ class Logger:
         elif name in ("cmd/motor", "cmd/manual"):
             ins("INSERT INTO commands (ts, up, seq, topic, source, l, r, ttl, rs, details) VALUES (?,?,?,?,?,?,?,?,?,?)",
                 (ts, up, seq, name, "brain" if name == "cmd/motor" else f"manual:{m['src']}", m["l"], m["r"],
-                 m["ttl"], m["rs"], None))
+                 m["ttl"], m["rs"], json.dumps({"bid": bid})))
         elif name in ("cmd/mode", "cmd/sleep", "brain/control", "brain/sleep"):
             ins("INSERT INTO commands (ts, up, seq, topic, source, details) VALUES (?,?,?,?,?,?)",
                 (ts, up, seq, name, sender, rest()))

@@ -42,6 +42,8 @@ class Link:
         c.will_set(contract.topic("status"), contract.encode("status", self.lwt), qos=1, retain=True)
         c.reconnect_delay_set(min_delay=1, max_delay=5)
         c.on_connect = self._on_connect
+        c.on_subscribe = self._on_subscribe
+        self.pending = None
         c.on_disconnect = self._on_disconnect
         c.on_message = self._on_message
         self.client = c
@@ -72,12 +74,21 @@ class Link:
         if reason_code.is_failure:
             log.error("broker refused connection: %s", reason_code)
             return
-        for name, qos in SUBSCRIPTIONS.items():
-            client.subscribe(self.contract.topic(name), qos=qos)
+        rc, mid = client.subscribe([(self.contract.topic(n), q) for n, q in SUBSCRIPTIONS.items()])
+        self.pending = mid if rc == mqtt.MQTT_ERR_SUCCESS else None
+
+    def _on_subscribe(self, client, userdata, mid, codes, properties):
+        if mid != self.pending:
+            return
+        self.pending = None
+        if [code.value for code in codes] != list(SUBSCRIPTIONS.values()):
+            log.error("required subscription rejected")
+            return
         self.connected = True
         self.inbox.put(("link", True))
 
     def _on_disconnect(self, client, userdata, flags, reason_code, properties):
+        self.pending = None
         if self.connected:
             self.inbox.put(("link", False))
         self.connected = False

@@ -152,7 +152,7 @@ class AuditedSimulation(Simulation):
         if motor:
             reply = item[2]["rs"]
             self.unmatched += reply != self.last_sensors_seq
-            unsent = reply not in self.sent_sensors
+            unsent = item[2]["bid"] != self.bid or reply not in self.sent_sensors
             dropped_before = self.edge.streams.dropped
         super().handle(item)
         if motor:

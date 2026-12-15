@@ -16,7 +16,7 @@ from flybot_contract import Contract, ContractError, Outbox
 
 C = Contract()
 
-MOTOR = {"v": 1, "seq": 1, "up": 1, "l": 0.5, "r": -0.5, "ttl": 300, "rs": 0}
+MOTOR = {"v": 2, "bid": 7, "seq": 1, "up": 1, "l": 0.5, "r": -0.5, "ttl": 300, "rs": 0}
 
 
 def raw(msg: dict, **swap) -> bytes:
@@ -68,9 +68,9 @@ def test_non_finite_values_nested_in_lists_are_rejected():
 # ----------------------------------------------------------------------------- P2: whole-string patterns
 
 SRC_CASES = [  # (topic, message with a sender name)
-    ("cmd/mode", {"v": 2, "seq": 1, "up": 1, "m": "auto", "src": "bot"}),
-    ("cmd/mode", {"v": 2, "seq": 1, "up": 1, "m": "estop", "src": "dash-3fa2c1"}),
-    ("cmd/manual", {"v": 2, "seq": 1, "up": 1, "l": 0, "r": 0, "ttl": 300, "rs": 0, "src": "dash-3fa2c1"}),
+    ("cmd/mode", {"v": 3, "bid": 7, "rs": 0, "seq": 1, "up": 1, "m": "auto", "src": "bot"}),
+    ("cmd/mode", {"v": 3, "bid": 7, "rs": 0, "seq": 1, "up": 1, "m": "estop", "src": "dash-3fa2c1"}),
+    ("cmd/manual", {"v": 3, "bid": 7, "seq": 1, "up": 1, "l": 0, "r": 0, "ttl": 300, "rs": 0, "src": "dash-3fa2c1"}),
     ("reward", {"v": 3, "seq": 1, "up": 1, "r": 1, "src": "bot"}),
     ("reward", {"v": 3, "seq": 1, "up": 1, "bid": 7, "r": -1, "src": "btn"}),
     ("brain/sleep", {"v": 2, "seq": 1, "up": 1, "s": True, "src": "bot"}),
@@ -125,3 +125,22 @@ def test_every_schema_pattern_rejects_a_trailing_newline():
         good = samples[p]
         assert _ecma_regex(p).search(good), p
         assert not _ecma_regex(p).search(good + "\n"), p
+
+
+@pytest.mark.parametrize("topic", ["cmd/motor", "cmd/manual", "cmd/mode"])
+def test_boot_reference_and_context_free_stop(topic):
+    msg = dict(C.validators[topic].schema["examples"][0])
+    if topic == "cmd/mode":
+        msg.update(m="manual", bid=5)
+    C.validate(topic, msg)
+    for bad in (0, -1, None, True, 2.5, "1", 2**32):
+        with pytest.raises(ContractError):
+            C.validate(topic, dict(msg, bid=bad))
+    for key in ("bid", "rs"):
+        with pytest.raises(ContractError):
+            C.validate(topic, {k: v for k, v in msg.items() if k != key})
+    with pytest.raises(ContractError):
+        C.validate(topic, dict(msg, v=msg["v"] - 1))
+    msg.update(bid=0, rs=0)
+    msg.update(dict(m="estop") if topic == "cmd/mode" else dict(l=0, r=0))
+    C.validate(topic, msg)

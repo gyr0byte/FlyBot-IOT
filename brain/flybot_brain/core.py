@@ -174,7 +174,7 @@ class Brain:
             d = self.ctrl.step(Inputs(msg["ol"], msg["or"], msg["d"], msg["lt"], msg["bat"], self.clock.step, t,
                                       hun=self.hun, fear=self.fear))
             outs.append(self._out("cmd/motor", l=_clamp(d.l), r=_clamp(d.r), ttl=self.cfg.timing.ttl_ms,
-                                  rs=msg["seq"]))
+                                  bid=msg["bid"], rs=msg["seq"]))
             self.counters["commands"] += 1
             dec, why = d.dec, d.why
         self.dec, self.why = dec, why[:3]

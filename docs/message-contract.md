@@ -1,6 +1,6 @@
 # FlyBot MQTT message contract
 
-**Contract revision:** 10 (2026-11-25). Each message type's current `v` is in the §1 table.
+**Contract revision:** 11 (2026-12-15). Each message type's current `v` is in the §1 table.
 
 This is the source of truth for every message between the FlyBot programs. Programs only
 talk through MQTT. If code and this document disagree, the code is wrong. The
@@ -32,9 +32,9 @@ program and uses the `brain` connection.
 | `sensors` | robot | brain, dashboard | 0 | no | 20 Hz (10–20 allowed) | `sensors` | 2 |
 | `events` | robot | brain, dashboard, bot | 1 | no | on occurrence | `events` | 3 |
 | `status` | robot (last will: broker) | brain, dashboard, bot | 1 | **yes** | on change + every 10 s | `status` | 3 |
-| `cmd/motor` | brain | robot, dashboard | 0 | no | one per `sensors` message (20 Hz) | `cmd-motor` | 1 |
-| `cmd/manual` | dashboard | robot, brain | 0 | no | 10 Hz while driving | `cmd-manual` | 2 |
-| `cmd/mode` | dashboard, bot | robot, brain, dashboard, bot | 1 | **yes** | on user action | `cmd-mode` | 2 |
+| `cmd/motor` | brain | robot, dashboard | 0 | no | one per `sensors` message (20 Hz) | `cmd-motor` | 2 |
+| `cmd/manual` | dashboard | robot, brain | 0 | no | 10 Hz while driving | `cmd-manual` | 3 |
+| `cmd/mode` | dashboard, bot | robot, brain, dashboard, bot | 1 | **yes** | on user action | `cmd-mode` | 3 |
 | `cmd/sleep` | brain | robot, dashboard | 1 | no | on change + every 5 s while asleep | `cmd-sleep` | 1 |
 | `reward` | robot (buttons), dashboard, bot | brain, dashboard | 1 | no | on press | `reward` | 3 |
 | `brain/status` | brain (last will: broker) | dashboard, bot | 1 | **yes** | on change + every 10 s | `brain-status` | 3 |
@@ -93,10 +93,10 @@ who may publish.
 
 **Boot ID (`bid`).** Every message the **robot** publishes carries `bid` right after the common fields:
 an integer from 1 to 4294967295. The robot draws it at random at each boot (ESP32: `esp_random()`) and
-keeps it for that whole boot. 0 is never used. A different `bid` means the robot rebooted, so a
-reboot can never be confused with a late message (§6 rule 4). The messages are `sensors`, `events`,
+keeps it for that whole boot. 0 is reserved for context-free stops on commands. A different
+`bid` signals reboot (§6 rule 4). Random IDs can collide. The messages are `sensors`, `events`,
 `status` (including the last will), `ping`, and `reward` from the buttons (`src:"btn"`). Other
-senders (brain, bot, dashboard tabs) carry no `bid`.
+senders echo it only on the three commands in §§3.4–3.6.
 
 **Wall-clock time** is never in a payload. Receivers record their own UTC arrival time.
 
@@ -146,7 +146,7 @@ Extra keys per event type (each type allows **only** its own keys):
 | | `d` | number | cm | 2.0 … 400.0 | 1 | Distance at detection. |
 | | `resp` | number | – | 0.00 … 1.00 | 2 | Escape strength used (scales the reverse and turn). `0` = detected but habituated: the robot did not move. |
 | | `hab` | number | – | 0.00 … 1.00 | 2 | Habituation level just before the stimulus (0 = full response). |
-| | `lat` | number | ms | 0.0 … 1000.0 | 1 | Detection-to-motor time measured on the ESP32. Present **only** when `resp` > 0. |
+| | `lat` | number | ms | 0.0 … 1000.0 | 1 | Software interval from echo completion through output decision, even when inhibited. Present **only** when `resp` > 0. |
 | `obstacle` | `d` | number | cm | 2.0 … 400.0 | 1 | Distance at which the obstacle stop fired. |
 | `fallback_on` | `why` | string | – | `cmd_timeout`, `ttl_expired`, `wifi_lost`, `mqtt_lost` | – | Why the robot entered local fallback. |
 | `fallback_off` | `dur` | integer | ms | 0 … 86400000 | 0 | Time spent in fallback. |
@@ -223,6 +223,7 @@ never sends filler or "stop" commands. That silence lets the robot's own 500 ms 
 
 | Key | Type | Unit | Range | Dec. | Meaning |
 |---|---|---|---|---|---|
+| `bid` | integer | – | 0 … 4294967295 | 0 | Sensor boot ID, zero reserved for stop. |
 | `v`, `seq`, `up` | | | | | Common fields. |
 | `l` | number | – | −1.00 … 1.00 | 2 | Left wheel command. |
 | `r` | number | – | −1.00 … 1.00 | 2 | Right wheel command. |
@@ -230,9 +231,9 @@ never sends filler or "stop" commands. That silence lets the robot's own 500 ms 
 | `rs` | integer | – | 0 … 4294967295 | 0 | `seq` of the newest `sensors` message the brain used for this command. The robot uses it to measure sensor→command round-trip time. |
 
 ```json
-{"v":1,"seq":881,"up":44120,"l":0.42,"r":0.35,"ttl":300,"rs":1042}
+{"v":2,"seq":881,"up":44120,"l":0.42,"r":0.35,"ttl":300,"rs":1042,"bid":2847193551}
 ```
-66 bytes (under 90 worst case).
+
 
 ### 3.5 `flybot/01/cmd/manual`
 
@@ -242,9 +243,10 @@ Dashboard → robot (brain logs). QoS 0, not retained, 10 Hz while the drive pad
 
 | Key | Type | Unit | Range | Dec. | Meaning |
 |---|---|---|---|---|---|
+| `bid` | integer | – | 0 … 4294967295 | 0 | Sensor boot ID, zero reserved for stop. |
 | `v`, `seq`, `up` | | | | | Common fields. |
 | `l`, `r`, `ttl` | | | | | As in `cmd/motor` (§3.4). |
-| `rs` | integer | – | 0 … 4294967295 | 0 | `seq` of the newest `sensors` message this tab has received (0 if none yet). |
+| `rs` | integer | – | 0 … 4294967295 | 0 | `seq` of the newest `sensors` message validated by the dashboard server. |
 | `src` | string | – | `^dash-[0-9a-f]{6}$` | – | Sender name of the dashboard tab (§2). |
 
 Each tab keeps its own `seq` stream. If two tabs drive at once, the robot follows whichever valid
@@ -252,28 +254,41 @@ command arrived last. Don't do that; it is allowed only so a second tab never ge
 dropped as "out of order".
 
 ```json
-{"v":2,"seq":15,"up":95010,"l":0.5,"r":-0.5,"ttl":300,"rs":1044,"src":"dash-3fa2c1"}
+{"v":3,"seq":15,"up":95010,"l":0.5,"r":-0.5,"ttl":300,"rs":1044,"src":"dash-3fa2c1","bid":2847193551}
 ```
-84 bytes.
+
 
 ### 3.6 `flybot/01/cmd/mode`
 
 Dashboard, bot → robot, brain, dashboard, bot. QoS 1, **retained**, on user action.
 **Only `dashboard` and `bot` may publish it. The brain cannot.** Because it is retained, a
-robot that reboots gets its last mode straight back, so an emergency stop survives a power cycle.
+retained E-STOP survives a power cycle. Retained Auto and Manual are never releases.
+On a fresh boot treat either as inhibited until a live, referenced mode request.
+On reconnect they cannot change the existing local mode. A legacy v2 E-STOP
+is recognized only as a stop by the edge during migration.
+
+Revision 11 requires `bid` and `rs` together from a single recent sensor frame for
+Auto, Manual and wheel movement. Check the current boot and issuance ledger before
+stream admission. Reject samples older than the watchdog or preceding the latest
+authorization change. E-STOP and zero wheels may use (0, 0) without a frame.
+A context-free wheel stop cancels demand and cannot arm fallback. The mode change
+also invalidates the frame used to select it. No revision 10 movement compatibility.
+The broker's retained request is not evidence of actuator application.
 
 | Key | Type | Unit | Range | Dec. | Meaning |
 |---|---|---|---|---|---|
+| `bid` | integer | – | 0 … 4294967295 | 0 | Sensor boot ID, zero reserved for stop. |
+| `rs` | integer | – | 0 … 4294967295 | 0 | Sensor sequence, zero for context-free stop. |
 | `v`, `seq`, `up` | | | | | Common fields. |
 | `m` | string | – | `auto`, `manual`, `estop` | – | Requested mode. |
 | `src` | string | – | `bot` or `^dash-[0-9a-f]{6}$` | – | Sender name (§2). |
 
 ```json
-{"v":2,"seq":4,"up":300120,"m":"estop","src":"dash-3fa2c1"}
+{"v":3,"seq":4,"up":300120,"m":"estop","src":"dash-3fa2c1","bid":0,"rs":0}
 ```
 
 The retained copy keeps the `src` and `seq` of whichever sender set it last. A receiver that
-subscribes later treats it as current state (§6 rule 10) and does not compare its `seq` with
+subscribes later treats it as the last request, subject to §3.6 (§6 rule 10) and does not compare its `seq` with
 other senders' streams.
 
 ### 3.7 `flybot/01/cmd/sleep`
@@ -618,7 +633,7 @@ The ESP32 uses ESP-IDF `esp-mqtt` (QoS 1 publish, last will, TLS).
 
 ## 5. Who drives the robot
 
-The robot's mode comes from the retained `cmd/mode`. The defaults in §5.1 are defined behaviour:
+The robot applies live mode requests and the retained stop policy in §3.6. The defaults in §5.1 are defined behaviour:
 the firmware and the simulator must implement them exactly.
 
 | Mode | `cmd/motor` | `cmd/manual` | `cmd/sleep` | Edge reflexes | No valid command for 500 ms |
@@ -631,7 +646,7 @@ the firmware and the simulator must implement them exactly.
   are ignored and there is no watchdog. The robot leaves `boot` only after odour warm-up and calibration
   have finished and the mode is decided (§5.1 (1)). The odour baseline is therefore captured with the
   robot standing still. During warm-up the brain reports `dec: "warmup"` and sends no `cmd/motor`.
-- **Emergency stop** latches until a `cmd/mode` of `auto` or `manual` arrives. Because
+- **Emergency stop** latches until a fresh, live, authorized `cmd/mode` of `auto` or `manual` arrives. Because
   `cmd/mode` is retained and only the dashboard and bot can publish it, nothing else can clear an e-stop.
 - **Sleep** (`auto` mode + `cmd/sleep s:true`): see §5.1 (3). The robot wakes on `s:false`, when
   the mode changes, or after 15 s with no repeated `s:true` (the brain is probably gone).
@@ -697,11 +712,11 @@ Every receiver (robot, brain, logger, dashboard, bot) applies these rules.
    `cmd/mode`, `reward`, `brain/control`, `brain/sleep`) a stream is **topic + sender name**. Each
    dashboard tab is its own stream, so one tab's `seq` is never compared with another's. On every
    other topic a stream is the topic alone. For each stream keep the last `seq` and `up`.
-4. **Reboot detection.** `seq` restarts at 0 when a sender starts. Keep `bid` too on streams that carry it.
+4. **Reboot detection.** `seq` restarts at 0 when a sender starts. Use `bid` for sender tracking only on robot publications. An echoed command ID identifies the recipient.
    - **Robot messages (with `bid`):** a **different `bid` means the robot rebooted**. Reset the stream
      and do not count the jump in `seq` as lost messages. With the same `bid`, only `seq` decides
      (rules 5–7); `up` is not used to detect a reboot.
-   - **Other senders (no `bid`):** if `up` is lower than the last `up` seen on that stream, the sender
+   - **Other senders (ignore echoed `bid`):** if `up` is lower than the last `up` seen on that stream, the sender
      restarted. Reset the stream; no loss is counted.
    - The logger records every restart.
 5. **Duplicates.** Same `seq` as last time and `up` not lower → a QoS 1 redelivery. Drop it.
@@ -715,7 +730,7 @@ Every receiver (robot, brain, logger, dashboard, bot) applies these rules.
 9. **Offline last-will messages** (`st:"offline"` on `status` and `brain/status`) are fixed at
    connect time, so they are left out of sequence tracking.
 10. **Retained messages** delivered on subscribe are treated as current state and do not
-    start loss counting.
+    start loss counting. A retained mode cannot authorize movement (§3.6).
 11. **Brain: stale sensor input.** The brain treats `sensors` as stale when the newest valid
     message arrived more than 250 ms ago, or none has arrived since it started. While stale it
     **stops publishing `cmd/motor` entirely**: no stop or zero commands. It reports
@@ -745,7 +760,7 @@ Every receiver (robot, brain, logger, dashboard, bot) applies these rules.
 | `cmd/motor` / `cmd/manual` time-to-live | 300 ms default (50–1000 allowed) |
 | Robot command watchdog | no valid command for 500 ms → `fallback` (auto) or stop (manual) |
 | Leave fallback | 3 consecutive valid `cmd/motor` messages, each within the previous one's `ttl` (§5.1) |
-| Mode at start-up | retained `cmd/mode` if it arrives within 2 s of subscribing, else `auto` (§5.1) |
+| Mode at start-up | inhibit on retained mode within 2 s of subscribing, else `auto` (§5.1) |
 | Brain stale-sensor limit | 250 ms since newest `sensors` → stop publishing `cmd/motor`, `dec:"stale"`, `sens:"stale"`; robot enters `fallback` about 500 ms after the last command it received |
 | `cmd/manual` rate | 10 Hz while the drive pad is held; one stop message on release |
 | `cmd/sleep` | on change; repeated every 5 s while asleep; robot wakes after 15 s without a repeat |
@@ -782,7 +797,7 @@ local and cloud setups and compared with the on-robot escape reflex time (`event
    as a data gap. It integrates a capped step (**100 ms**) instead of applying the whole jump to
    its dynamics, and records the gap (logged and counted).
 5. **Lockstep (simulator only).** For fast batch runs the simulator publishes `sensors` with
-   `seq = n` and `up` = its simulated time. It then waits for the `cmd/motor` with `rs = n`
+   `seq = n` and `up` = its simulated time. It then waits for the `cmd/motor` with the current boot ID and `rs = n`
    before simulating the next 50 ms. Nothing else changes on the wire. In `manual`, `estop` or
    while asleep it does not wait, because no command is expected. Otherwise it waits at most
    **W** of real time, and after 3 such timeouts in a row it runs freely until a command arrives
@@ -845,3 +860,4 @@ local and cloud setups and compared with the on-robot escape reflex time (`event
 | 8 | 2026-11-24 | Habituation visibility and state control: `events` → `v = 3` (`escape` sent for every looming detection, with `resp` and `hab`; `lat` only when `resp` > 0); `status` → `v = 3` (`hab`); `brain/state` → `v = 5` (`hab`); `brain/control` → `v = 4` (command `state` with `hun` / `fear`). Lesion `hab` answers `ack.ok = false` (habituation is robot-side). Habituation is one level (wording settled during step 5.8: a clearly faster stimulus dishabituates, no per-class levels). |
 | 9 | 2026-11-25 | Backlog visibility: `brain/status` → `v = 3` with `lag`, the number of inbound messages the brain has received but not yet processed; crossing the brain's warning threshold publishes `brain/status` immediately. |
 | 10 | 2026-11-25 | Stricter validation, no message version changes (§6 rule 1): `NaN`, `Infinity` and `-Infinity` are invalid (Python's `json` accepted them, so `{"l": NaN}` passed `cmd-motor`); schema patterns match the whole string (Python's `re` let `"bot\n"` pass as a sender name). Implemented in `contract/flybot_contract` with tests; the firmware already behaves this way. |
+| 11 | 2026-12-15 | Boot-bound replies. Motor v2, manual and mode v3. Live releases only. Stop sentinel and retained E-STOP per §3.6. ACL permissions unchanged. |

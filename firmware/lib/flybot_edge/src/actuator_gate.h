@@ -7,7 +7,7 @@ namespace flybot {
 // Caller serializes changes, reads, and the physical STBY write with the same lock.
 // An update invalidates the previous reflex snapshot even if multiple updates coalesce.
 struct ActuatorGate {
-    uint64_t generation = 0;
+    uint64_t generation = 0, cancel_revision = 0;
     uint64_t link_revision = 0;
     uint64_t mode_revision = 0;
     uint64_t stop_revision = 0;
@@ -24,10 +24,10 @@ struct ActuatorGate {
     }
 
     bool receive_mode(const CmdMode& msg, int64_t now, bool retained, StreamTracker& streams,
-                      bool subscription_pending = false) {
+                      bool current = false) {
         if (msg.m != Mode::Estop) {
-            if (!connected && !subscription_pending) return false;
-            if (mode == Mode::Estop && (retained || !connected)) return false;
+            if (retained) return !mode_known && select_mode(Mode::Estop);
+            if (!connected || !current) return false;
         }
         auto key = StreamKey::of(Topic::CmdMode, msg.src);
         if (retained) streams.remember(key, msg.seq, msg.up, now);

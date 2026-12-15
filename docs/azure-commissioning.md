@@ -108,8 +108,29 @@ The operator verified retained e-stop before deallocation. Automatic service rec
 - Configure a real Telegram token and authorized private chat and perform live acceptance.
 - Ingest formal experiment results and complete the predeclared statistical analysis, reevaluate historical sleep findings where applicable, and finish the research documentation.
 
-### Task 013 handoff
+### Task 013B.3 coordinated release and rollback
 
-1. Confirm the hardware, inspect wiring against the pin map, and start with power, firmware flash, serial diagnostics and sensor checks. Keep motor power isolated. Use the existing [hardware bring-up checklist](hardware-bringup.md).
-2. In a separately approved VM session, keep hardware disconnected, verify automatic startup, the active release, service health, historical records and the retained e-stop. Open TCP 8883 only for the authorized commissioning path and only after those checks pass.
-3. With motor power still isolated, verify ESP32 DNS and time sync, trusted TLS, wrong-host and untrusted-CA rejection, and reception of the retained stop. Progress to supervised motor tests with wheels lifted and local stop available. Verify watchdog, fallback and e-stop before any ground movement.
+The recorded release `64012dafd5bf16c8898f434661cddb9a93edbff9` speaks revision 10.
+Keep the VM deallocated, external TCP 8883 blocked and the motor supply physically
+isolated. The following procedure requires a separately authorized maintenance window.
+
+1. Verify the new commit against trusted SSH signers. Produce the archive with
+   `infra/azure/archive-release.sh`, verify its digest against the signed source and
+   run `check-release.py` in the extracted release. Review production dependencies
+   and the linked firmware verifier before exposing hardware.
+2. With clients isolated, verify recovery of the existing services, history and retained
+   E-STOP. Quiesce all publishers. Back up SQLite including pending WAL, neural snapshots,
+   broker persistence, configuration and release pointer with services stopped. Verify
+   recovery on copies, including loading the designed snapshot and historical rows.
+3. Keep hardware disconnected. Stage brain/logger/bot, shared schemas and the dashboard
+   together. With only a controlled publisher connected, replace the retained v2
+   E-STOP directly with v3 E-STOP using bid and rs zero. Never clear it first.
+   Check the retained payload with a new subscriber and after a broker restart.
+4. Switch the release as one unit, expire dashboard sessions, restart services and
+   check history, snapshot load, status, version rejection and retained stop using
+   the matching synthetic twin. Reassert E-STOP after any isolated release test.
+   Keep TCP 8883 blocked until separate approval for the designated commissioning path.
+5. On mismatch, isolate again and stop writers. Save failed-release evidence. Restore
+   the previous pointer, database, snapshots and broker backup together. Verify a
+   retained revision 10 E-STOP before restarting the previous applications. Keep
+   revision 11 devices disconnected. Never roll back just the robot or a publisher.

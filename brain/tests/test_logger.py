@@ -70,10 +70,10 @@ def feed_all(lg):
     lg.tap("events", enc("events", {"v": 3, "seq": 0, "up": 1100, "bid": BID, "e": "escape", "ttc": 400, "d": 30.0,
                                     "lat": 2.0, "resp": 1.0, "hab": 0.0}))
     lg.tap("reward", enc("reward", {"v": 3, "seq": 0, "up": 500, "r": -1, "src": D}))
-    lg.tap("cmd/motor", enc("cmd/motor", {"v": 1, "seq": 0, "up": 1000, "l": 0.4, "r": 0.5, "ttl": 300, "rs": 0}))
-    lg.tap("cmd/manual", enc("cmd/manual", {"v": 2, "seq": 0, "up": 600, "l": 0.5, "r": 0.5, "ttl": 300, "rs": 0,
+    lg.tap("cmd/motor", enc("cmd/motor", {"v": 2, "bid": 7, "seq": 0, "up": 1000, "l": 0.4, "r": 0.5, "ttl": 300, "rs": 0}))
+    lg.tap("cmd/manual", enc("cmd/manual", {"v": 3, "bid": 7, "seq": 0, "up": 600, "l": 0.5, "r": 0.5, "ttl": 300, "rs": 0,
                                             "src": D}))
-    lg.tap("cmd/mode", enc("cmd/mode", {"v": 2, "seq": 0, "up": 700, "m": "manual", "src": D}), True)
+    lg.tap("cmd/mode", enc("cmd/mode", {"v": 3, "bid": 7, "rs": 0, "seq": 0, "up": 700, "m": "manual", "src": D}), True)
     lg.tap("brain/state", enc("brain/state", brain_state(0, 1200)))
     lg.tap("brain/weights", enc("brain/weights", {"v": 1, "seq": 0, "up": 1200, "n": 2, "sc": 1.0, "ap": [255, 200],
                                                   "av": [255, 255]}))
@@ -102,6 +102,19 @@ def test_every_message_type_lands_in_its_table(logger):
     assert lat == [{"source": "robot", "rtt_ms": 12.5, "crtt_ms": 20.0, "tick_ms": None, "lag": None},
                    {"source": "brain", "rtt_ms": None, "crtt_ms": None, "tick_ms": 5.1, "lag": 2}]
     assert {r["source"] for r in rows(logger, "SELECT source FROM status")} == {"robot", "brain"}
+
+
+def test_legacy_sqlite_commands_remain_distinct(logger):
+    con = db.connect(logger.db_path)
+    try:
+        con.execute("INSERT INTO commands(ts,topic,source,rs) VALUES(1,'cmd/motor','brain',0)")
+        con.commit()
+    finally:
+        con.close()
+    feed_all(logger)
+    records = rows(logger, "SELECT details FROM commands ORDER BY id")
+    assert records[0]["details"] is None
+    assert [json.loads(row["details"])["bid"] for row in records[1:]] == [7, 7, 7]
 
 
 def test_both_clocks_are_kept(logger):
@@ -235,7 +248,7 @@ def test_link_taps_see_every_message_including_our_own():
     link = BrainLink(MqttSettings("127.0.0.1", 1883, "brain", "x"), C, b)
     seen = []
     link.taps.append(lambda name, payload, retained: seen.append(name))
-    msg = types.SimpleNamespace(topic=C.topic("cmd/motor"), payload=b'{"v":1,"seq":1,"up":1,"l":0,"r":0,"ttl":300,"rs":0}',
+    msg = types.SimpleNamespace(topic=C.topic("cmd/motor"), payload=b'{"v":2,"bid":7,"seq":1,"up":1,"l":0,"r":0,"ttl":300,"rs":0}',
                                 retain=False)
     link._on_message(None, None, msg)
     msg2 = types.SimpleNamespace(topic=C.topic("sensors"), payload=enc("sensors", sensors(0, 0)), retain=False)

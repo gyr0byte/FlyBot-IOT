@@ -264,6 +264,9 @@ class FakeBrain:
 
     def _send(self, name, **kw):
         key = {"cmd/motor": "motor", "cmd/mode": "mode", "cmd/sleep": "sleep", "cmd/manual": "manual"}[name]
+        if key != "sleep":
+            kw.update(bid=self.sim.bid)
+            kw.setdefault("rs", self.sim.last_sensors_seq or 0)
         msg = {"v": C.versions[name], "seq": self.seq[key], "up": self.sim.t_ms + 12345, **kw}
         self.seq[key] += 1
         self.link.send(name, msg)
@@ -315,7 +318,7 @@ class FakeBrain:
             r = round(max(-1.0, min(1.0, 0.45 + steer + self.rng.uniform(-0.05, 0.05))), 2)
             if u < 0.025:
                 try:
-                    self.link.send("cmd/motor", {"v": 1, "seq": self.seq["motor"], "up": t, "l": 3.0, "r": 0.0,
+                    self.link.send("cmd/motor", {"v": 2, "bid": self.sim.bid, "seq": self.seq["motor"], "up": t, "l": 3.0, "r": 0.0,
                                                  "ttl": 300, "rs": msg["seq"]})
                 except Exception:
                     pass
@@ -338,7 +341,7 @@ def run_sim(name: str, scenario: str, seconds: float, script: dict, seed: int, s
         link = FakeLink(C, connected=True)
         sim = sim_mod.Simulation(sc, link, C, seed=seed, start=start)
         if script.get("retained_mode"):
-            link.send("cmd/mode", {"v": 2, "seq": 7, "up": 999, "m": script["retained_mode"], "src": "bot"},
+            link.send("cmd/mode", {"v": 3, "bid": link.bid, "rs": 0, "seq": 7, "up": 999, "m": script["retained_mode"], "src": "bot"},
                       retained=True)
         brain = FakeBrain(sim, link, random.Random(seed), script)
         steps = int(seconds * 1000 / sim_mod.PHYSICS_MS)
@@ -718,14 +721,14 @@ def messages(seed: int):
         seq, up = rng.choice([0, 1, rng.randint(0, 2 ** 32 - 1), 4294967295]), rng.choice(
             [0, rng.randint(0, 10 ** 9), 9007199254740991])
         if topic == "cmd/motor":
-            return {"v": 1, "seq": seq, "up": up, "l": round(rng.uniform(-1, 1), 2), "r": rng.choice([-1, 1, 0, 0.5, -0.33]),
+            return {"v": 2, "bid": 77, "seq": seq, "up": up, "l": round(rng.uniform(-1, 1), 2), "r": rng.choice([-1, 1, 0, 0.5, -0.33]),
                     "ttl": rng.choice([50, 300, 1000, rng.randint(50, 1000)]), "rs": rng.randint(0, 2 ** 32 - 1)}
         if topic == "cmd/manual":
-            return {"v": 2, "seq": seq, "up": up, "l": round(rng.uniform(-1, 1), 2), "r": round(rng.uniform(-1, 1), 2),
+            return {"v": 3, "bid": 77, "seq": seq, "up": up, "l": round(rng.uniform(-1, 1), 2), "r": round(rng.uniform(-1, 1), 2),
                     "ttl": rng.choice([50, 300, 1000]), "rs": rng.randint(0, 99999),
                     "src": "dash-" + "".join(rng.choice("0123456789abcdef") for _ in range(6))}
         if topic == "cmd/mode":
-            return {"v": 2, "seq": seq, "up": up, "m": rng.choice(["auto", "manual", "estop"]),
+            return {"v": 3, "bid": 77, "rs": seq, "seq": seq, "up": up, "m": rng.choice(["auto", "manual", "estop"]),
                     "src": rng.choice(["bot", "dash-3fa2c1", "dash-000000"])}
         if topic == "cmd/sleep":
             return {"v": 1, "seq": seq, "up": up, "s": rng.random() < 0.5, "why": rng.choice(["dark", "light", "user"])}
@@ -778,6 +781,8 @@ def messages(seed: int):
                     v = f"V {int(msg['seq'])} {int(msg['up'])} {b(msg['s'])} {msg['why']}"
                 else:
                     v = f"V {int(msg['seq'])} {int(msg['up'])} {int(msg['ps'])} {int(msg['pu'])}"
+                if topic in ("cmd/manual", "cmd/motor", "cmd/mode"):
+                    v += f" {int(msg['bid'])} {int(msg['rs'])}"
                 lines.append(v)
     # invalid UTF-8 and a raw control character inside a string
     for topic in ("cmd/mode",):
@@ -808,14 +813,14 @@ def main() -> int:
     print("simulator runs (edge and sensing):")
     from flybot_sim.config import StartPos
     run_sim("sim_seek", "default", 40.0,
-            {"retained_mode": "auto", "outage": [(15000, 17500)], "link": [(25000, False), (27000, True)],
+            {"outage": [(15000, 17500)], "link": [(25000, False), (27000, True)],
              "sleep": [(30000, 36000)], "wake": [36500]}, seed=21)
     run_sim("sim_obstacles", "obstacles", 40.0,
             {"outage": [(8000, 30000)], "modes": [(31000, "manual"), (35000, "estop"), (37000, "auto")]}, seed=22)
-    run_sim("sim_threat", "threat", 30.0, {"retained_mode": "auto"}, seed=23,
+    run_sim("sim_threat", "threat", 30.0, {}, seed=23,
             start=StartPos(1.3, 1.3, 45.0))
     run_sim("sim_habituation", "default", 50.0,
-            {"retained_mode": "auto", "outage": [(0, 60000)],
+            {"outage": [(0, 60000)],
              "loom": [(t, 0.6) for t in range(8000, 38000, 3000)] + [(41000, 1.6), (45000, 0.6)]},
             seed=24, start=StartPos(1.0, 1.0, 0.0))
     index = sorted(p.name for p in OUT.glob("*.txt") if p.name != "index.txt")

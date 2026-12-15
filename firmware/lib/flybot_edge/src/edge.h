@@ -35,9 +35,9 @@ enum class Mode : uint8_t { Auto, Manual, Estop };
 const char* to_str(State s);
 const char* to_str(Mode m);
 
-struct CmdMotor { uint32_t seq; int64_t up; double l, r; int64_t ttl; uint32_t rs; };
-struct CmdManual { uint32_t seq; int64_t up; double l, r; int64_t ttl; uint32_t rs; char src[16]; };
-struct CmdMode { uint32_t seq; int64_t up; Mode m; char src[16]; };
+struct CmdMotor { uint32_t seq; int64_t up; double l, r; int64_t ttl; uint32_t rs; uint32_t bid; };
+struct CmdManual { uint32_t seq; int64_t up; double l, r; int64_t ttl; uint32_t rs; char src[16]; uint32_t bid; };
+struct CmdMode { uint32_t seq; int64_t up; Mode m; char src[16]; uint32_t bid, rs; };
 struct CmdSleep { uint32_t seq; int64_t up; bool s; char why[8]; };
 
 enum class EventType : uint8_t { Escape, Obstacle, FallbackOn, FallbackOff, LowBattery };
@@ -112,6 +112,12 @@ public:
     bool mode_known = false;
     bool status_dirty = true;
     bool battery_cut = false;
+    void cancel_drive(int64_t now) {
+        invalidate_motion(now);
+        initial_auto_allowed_ = auto_authorized_ = false;
+        leave_fallback(State::Cloud, now);
+    }
+    Wheels demand{0, 0};
     Wheels out{0.0, 0.0};
     StreamTracker streams;
     EdgeStats stats;

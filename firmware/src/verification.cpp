@@ -11,16 +11,23 @@ namespace {
 // One trusted serial sample per boot. Neither wall-clock steps nor SNTP can extend it.
 std::atomic<uint32_t> sample{0};
 int64_t sampled_at;
+std::atomic<bool> invalid{false};
+
+bool trusted_time(int64_t& utc) {
+    uint32_t base = sample.load();
+    if (!base || invalid.load()) return false;
+    int64_t age = esp_timer_get_time() - sampled_at;
+    utc = base + age / 1000000;
+    if (!policy::valid_clock(utc, age)) { invalid = true; return false; }
+    return true;
+}
 
 bool current(mbedtls_x509_time& out) {
-    uint32_t base = sample.load();
-    if (!base) return false;
-    int64_t age = esp_timer_get_time() - sampled_at;
-    int64_t utc = base + age / 1000000;
-    if (!policy::valid_clock(utc, age)) return false;
+    int64_t utc;
+    if (!trusted_time(utc)) return false;
     time_t t = utc;
     tm date{};
-    if (!gmtime_r(&t, &date)) return false;
+    if (!gmtime_r(&t, &date)) { invalid = true; return false; }
     out = {date.tm_year + 1900, date.tm_mon + 1, date.tm_mday, date.tm_hour, date.tm_min, date.tm_sec};
     return true;
 }
@@ -56,8 +63,8 @@ bool accept_utc(uint32_t utc) {
 }
 
 bool clock_ready() {
-    mbedtls_x509_time now{};
-    return current(now);
+    int64_t utc;
+    return trusted_time(utc);
 }
 
 extern "C" decltype(mbedtls_x509_crt_verify_restartable) __real_mbedtls_x509_crt_verify_restartable;

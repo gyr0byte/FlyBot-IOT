@@ -1,4 +1,6 @@
 import type { Json, PublishTopic } from "./contract";
+import status from "../../docs/schemas/status.schema.json" with { type: "json" };
+import sensors from "../../docs/schemas/sensors.schema.json" with { type: "json" };
 import manual from "../../docs/schemas/cmd-manual.schema.json" with { type: "json" };
 import mode from "../../docs/schemas/cmd-mode.schema.json" with { type: "json" };
 import reward from "../../docs/schemas/reward.schema.json" with { type: "json" };
@@ -18,12 +20,12 @@ export function object(value: unknown): value is Json {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
-// The assertions used by the five revision 10 command schemas.
+// The assertions used by revision 11 commands and sensors.
 function conforms(s: Schema, value: unknown): boolean {
   if (s.type && ![s.type].flat().some((type) =>
     type === "object" ? object(value) :
     type === "integer" ? Number.isSafeInteger(value) :
-    type === "number" ? Number.isFinite(value) : typeof value === type)) return false;
+    type === "null" ? value === null : type === "number" ? Number.isFinite(value) : typeof value === type)) return false;
   if (Object.hasOwn(s, "const") && s.const !== value || s.enum && !s.enum.includes(value)) return false;
   if (typeof value === "number" && (!Number.isFinite(value) ||
       value < (s.minimum ?? -Infinity) || value > (s.maximum ?? Infinity))) return false;
@@ -42,6 +44,12 @@ function conforms(s: Schema, value: unknown): boolean {
   if (s.not && conforms(s.not, value)) return false;
   const conditional = s.if ? (conforms(s.if, value) ? s.then : s.else) : undefined;
   return !conditional || conforms(conditional, value);
+}
+
+export function validStatus(message: Json) { return conforms(status, message); }
+
+export function validSensor(message: Json): message is Json & { bid: number; seq: number; up: number } {
+  return conforms(sensors, message);
 }
 
 export interface Intent { tab: string; order: number; grant: string; topic: PublishTopic; fields: Json }

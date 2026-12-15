@@ -103,7 +103,7 @@ def run_browser(base_env: dict, captured: list, errors: list, want: set) -> None
     interval = statistics.median(b["at"] - a["at"] for a, b in zip(motion, motion[1:]))
     check("manual entered simulator at 10 Hz with fixed 300 ms TTL and valid correlation",
           len(received) == len(motion) and len(motion) >= 18 and 85 <= interval <= 115
-          and all(e["msg"]["ttl"] == 300 and e["state"] == "manual" and
+          and all(e["msg"]["bid"] == e["bid"] and e["msg"]["ttl"] == 300 and e["state"] == "manual" and
                   0 <= e["sensor_seq"] - e["msg"]["rs"] <= 5 for e in received)
           and all(0 <= ms < 225 for ms in latencies),
           f"{len(received)}/{len(motion)} received, median interval {interval:.0f} ms; "

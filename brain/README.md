@@ -59,10 +59,10 @@ Without the flag, a reboot keeps state and the random stream simply continues.
 
 Don't run `sim\tools\drive.py` at the same time: it also logs in as `brain`.
 
-## What it does on the wire (contract revision 10)
+## What it does on the wire (contract revision 11)
 
 - **One control tick per `sensors` message** (§7.1). It answers with `cmd/motor`: `rs` = that
-  `seq`, `ttl` 300 ms.
+  `seq`, `bid` from the same frame and `ttl` 300 ms.
 - **Robot time comes only from `sensors.up`.** It is monotonic: a reboot step counts 0, and gaps
   over 500 ms are capped at 100 ms and counted. Wall-clock time is used only for link health.
 - **Silence instead of commands** in these cases:
@@ -165,7 +165,7 @@ Open **History → Trial history** for descriptive filtered totals and limited t
 
 ## Telegram bot (Phase 10)
 
-The bot uses the dedicated MQTT role described in the [revision 10 contract](../docs/message-contract.md#4-mqtt-users-and-access-control).
+The bot uses the dedicated MQTT role described in the [revision 11 contract](../docs/message-contract.md#4-mqtt-users-and-access-control).
 MQTT 5 gives the bot positive or negative acknowledgements for its QoS 1 publications.
 Only the mode request is retained. A broker acknowledgement confirms receipt by Mosquitto.
 Use fresh robot or brain telemetry to check execution.
@@ -188,7 +188,7 @@ root .env and keep MQTT credentials for the bot separate from the dashboard and 
 Robot and brain heartbeats expire after 25 seconds and detailed brain state after 3 seconds.
 A retained online snapshot does not refresh a heartbeat. The bot clears cached state on
 disconnect, and waits for fresh telemetry before sending controls. It refuses /stop if the
-edge reports an unconfirmed mode or a dashboard e-stop is already recorded. Revision 10
+edge reports an unconfirmed mode or a dashboard e-stop is already recorded. Revision 11
 has a shared last-writer-wins mode topic. A dashboard write can race a Telegram /stop
 before either client observes the other. Telegram never writes a mode that enables
 movement, including when the retained state credits the bot. Telegram is supplementary

@@ -85,7 +85,7 @@ def test_commands_publish_contract_valid_messages(cmd, name, field):
 
 
 def mode(m, src):
-    return {"v": 2, "seq": 1, "up": 1, "m": m, "src": src}
+    return {"v": 3, "bid": 7, "rs": 0, "seq": 1, "up": 1, "m": m, "src": src}
 
 
 @pytest.mark.parametrize("retained", [False, True])

@@ -89,9 +89,12 @@ def test_infrastructure_detection():
 
 def test_audit_catches_old_and_duplicate_motor_sequences():
     sim = compare.AuditedSimulation(load_scenario("default"), SimpleNamespace(bid=42), Contract(), lockstep=True)
+    sim.edge.connected = True
+    sim.t_ms = 100
+    sim.recent_sensors.update({10: 50, 11: 75})
     sim.last_sensors_seq = 10
     sim.sent_sensors[10] = (0, 0.0)
-    motor = dict(rs=10, seq=1, up=100, l=0.0, r=0.0, ttl=300)
+    motor = dict(bid=sim.bid, rs=10, seq=1, up=100, l=0.0, r=0.0, ttl=300)
     sim.handle(("msg", "cmd/motor", motor, False))
     assert sim.stale_motor == sim.unmatched == 0
     sim.last_sensors_seq = 11

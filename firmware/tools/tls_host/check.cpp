@@ -48,4 +48,6 @@ int main() {
     assert(check() == 0 && (flags & MBEDTLS_X509_BADCERT_EXPIRED));
     elapsed = 3600000000LL;
     assert(check() != 0);
+    elapsed = 0;
+    assert(!clock_ready() && !accept_utc(1767225600) && check() != 0);
 }

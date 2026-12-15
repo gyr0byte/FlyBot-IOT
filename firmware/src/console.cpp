@@ -40,7 +40,10 @@ void print_sensors() {
     if (g_raw)
         Serial.printf(" | mq3 L=%.3fV R=%.3fV base L=%.3f R=%.3f raw_d=%s", s.mq3_v[0], s.mq3_v[1], s.baseline[0],
                       s.baseline[1], s.dist_raw ? String(*s.dist_raw, 1).c_str() : "none");
-    Serial.printf(" | motors %.2f %.2f\n", s.out.l, s.out.r);
+    auto& o = s.output;
+    Serial.printf(" | demand %.2f %.2f mix %.2f %.2f authorized %.2f %.2f PWM %.0f %.0f STBY %d\n",
+                  o.demand.l, o.demand.r, o.mixed.l, o.mixed.r, o.authorized.l, o.authorized.r,
+                  o.pwm.l, o.pwm.r, o.standby_high);
 }
 
 void print_status() {
@@ -60,7 +63,9 @@ void print_status() {
     Serial.printf("reflex: %lu steps, longest step %lu us, longest period %lu us, late steps %lu\n",
                   static_cast<unsigned long>(s.loops), static_cast<unsigned long>(s.loop_max_us),
                   static_cast<unsigned long>(s.period_max_us), static_cast<unsigned long>(s.overruns));
-    Serial.printf("escapes %lu (last detection->motors %.1f ms), invalid messages %lu, unknown versions %lu, heap %u\n",
+    Serial.printf("drops input %u output %u telemetry %u MQTT retries %u\n",
+                  s.input_drops, s.output_drops, s.telemetry_drops, s.retries);
+    Serial.printf("escapes %lu (last echo->software decision %.1f ms), invalid messages %lu, unknown versions %lu, heap %u\n",
                   static_cast<unsigned long>(s.escapes), s.last_lat_ms, static_cast<unsigned long>(s.invalid_in),
                   static_cast<unsigned long>(s.unknown_version), static_cast<unsigned>(esp_get_free_heap_size()));
 }

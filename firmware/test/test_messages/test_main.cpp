@@ -90,6 +90,7 @@ void test_parsers_agree_with_the_python_contract() {
                 TEST_ASSERT_DOUBLE_WITHIN_MESSAGE(1e-12, hexd(v[3]), l, where);
                 TEST_ASSERT_DOUBLE_WITHIN_MESSAGE(1e-12, hexd(v[4]), r, where);
                 TEST_ASSERT_TRUE_MESSAGE(num(v[5]) == ttl && num(v[6]) == rs, where);
+                TEST_ASSERT_EQUAL_UINT32_MESSAGE(num(v[v.size()-2]), manual ? mm.bid : m.bid, where);
                 if (manual) TEST_ASSERT_EQUAL_STRING_MESSAGE(unhex(v[7]).c_str(), mm.src, where);
             }
         } else if (t[1] == "cmd/mode") {
@@ -97,6 +98,8 @@ void test_parsers_agree_with_the_python_contract() {
             p = parse_mode(payload.data(), payload.size(), m);
             if (p == Parse::Ok && want_ok) {
                 TEST_ASSERT_TRUE_MESSAGE(num(v[1]) == m.seq && num(v[2]) == m.up, where);
+                TEST_ASSERT_EQUAL_UINT32_MESSAGE(num(v[5]), m.bid, where);
+                TEST_ASSERT_EQUAL_UINT32_MESSAGE(num(v[6]), m.rs, where);
                 TEST_ASSERT_EQUAL_STRING_MESSAGE(v[3].c_str(), to_str(m.m), where);
                 TEST_ASSERT_EQUAL_STRING_MESSAGE(unhex(v[4]).c_str(), m.src, where);
             }

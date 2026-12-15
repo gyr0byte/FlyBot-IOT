@@ -50,8 +50,6 @@ cfg battery_low_v 401b333333333333
 cfg battery_cutoff_v 401999999999999a
 link 0 1
 chk boot auto 1
-mode 0 1 auto bot 7 999
-chk boot auto 1
 dist 0 4057d00f9b14bda7 4057d00f9b14bda7
 chk boot auto 1
 bat 0 4020601f4c5bce74

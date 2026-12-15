@@ -8,10 +8,12 @@
 // blocking, and everything it publishes leaves through another queue.
 #pragma once
 #include <Arduino.h>
+#include <atomic>
 #include <freertos/FreeRTOS.h>
 #include <freertos/queue.h>
 
 #include "edge.h"
+#include "runtime.h"
 #include "io_util.h"
 #include "messages.h"
 
@@ -53,32 +55,33 @@ struct Shared {
     double baseline[2] = {0, 0};          // MQ-3 baselines (console)
     bool odour_ready = false;
     bool wifi_up = false, mqtt_up = false, portal = false;
-    flybot::Wheels out{0, 0};             // motor outputs
+    flybot::Output output;
+    uint32_t input_drops = 0, output_drops = 0, telemetry_drops = 0, retries = 0;
     uint32_t loops = 0, overruns = 0;     // reflex task timing
     uint32_t loop_max_us = 0, period_max_us = 0;
     uint32_t invalid_in = 0, unknown_version = 0;
     uint32_t escapes = 0;
-    double last_lat_ms = 0;               // last escape: echo -> motors, measured
+    double last_lat_ms = 0;               // last escape: echo -> software output decision
 };
 
 extern portMUX_TYPE g_lock;
 extern Shared g_shared;
 extern QueueHandle_t g_in;     // Input, depth 64
 extern QueueHandle_t g_out;    // Outgoing, depth 32
-extern volatile bool g_status_request;
+extern std::atomic<bool> g_status_request;
 extern uint32_t g_bid;         // boot ID, drawn after the radio is on (esp_random is then truly random)
 extern flybot::EdgeConfig g_cfg;
 extern flybot::RttWindow g_rtt, g_crtt;   // guarded by g_lock
 extern flybot::SentLog g_sent, g_pings;   // guarded by g_lock
 
 // Console test hooks.
-extern volatile bool g_freeze;                  // stop feeding the watchdog (restart test)
+extern std::atomic<bool> g_freeze;                  // stop feeding the watchdog (restart test)
 void latch_stop();
 void request_calibration();
 void request_portal();
 bool portal_requested();
 void set_link(bool up, flybot::FallbackWhy why);
-void receive_mode(const flybot::CmdMode& msg, int64_t now, bool retained, bool subscription_pending);
+void receive_mode(const flybot::CmdMode& msg, int64_t now, bool retained);
 void receive_command(Input in);
 
 int64_t now_ms();
@@ -92,7 +95,17 @@ void sensor_task(void*);
 void ui_task(void*);
 void comms_task(void*);                // net.cpp
 void console_poll();                   // console.cpp, from loop()
-bool publish_now(const char* suffix, const char* payload, size_t len, int qos, bool retain);  // net.cpp
+void register_task();
+void feed_watchdog();
+struct Sample {
+    uint64_t generation;
+    int64_t at;
+    uint32_t seq;
+    size_t len;
+    char payload[flybot::msg::kMaxPayload];
+};
+bool take_sample(Sample& sample);
+void drop_output();
 bool mqtt_connected();
 void announce_offline();               // publish the offline status before a clean restart
 

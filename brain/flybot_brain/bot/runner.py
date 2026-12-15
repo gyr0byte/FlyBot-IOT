@@ -203,7 +203,8 @@ class BotRunner:
             with self._lock:
                 if msg.get("st") != "offline":
                     key = (name, msg["src"]) if name == "cmd/mode" else (name,)
-                    stream_args = key, msg["seq"], msg["up"], int(time.monotonic() * 1000), msg.get("bid")
+                    stream_args = key, msg["seq"], msg["up"], int(time.monotonic() * 1000), (
+                        None if name == "cmd/mode" else msg.get("bid"))
                     if message.retain:
                         self.streams.remember(*stream_args)
                     elif not self.streams.accept(*stream_args):

@@ -290,7 +290,7 @@ def test_bugs_in_the_bot_logic_are_contained(monkeypatch):
     monkeypatch.setattr(r.bot, "on_mqtt", boom)
     monkeypatch.setattr(r.bot, "on_text", boom)
     msg = types.SimpleNamespace(topic=C.topic("cmd/mode"),
-                                payload=C.encode("cmd/mode", {"v": 2, "seq": 1, "up": 1, "m": "auto", "src": "bot"}),
+                                payload=C.encode("cmd/mode", {"v": 3, "bid": 7, "rs": 0, "seq": 1, "up": 1, "m": "auto", "src": "bot"}),
                                 retain=False)
     r._on_message(None, None, msg)                                      # MQTT thread survives
     r.handle_update(ME, "/status")                                      # command fails: the user is told

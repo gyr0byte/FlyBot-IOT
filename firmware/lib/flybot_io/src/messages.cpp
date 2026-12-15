@@ -581,28 +581,32 @@ void copy_str(const Member* m, char* dst, size_t cap) {
 }  // namespace
 
 Parse parse_motor(const char* json, size_t len, CmdMotor& out) {
-    static const char* const keys[] = {"v", "seq", "up", "l", "r", "ttl", "rs"};
+    static const char* const keys[] = {"v", "seq", "up", "l", "r", "ttl", "bid", "rs"};
     Flat f;
-    Parse p = open(json, len, f, 1, keys, 7);
+    Parse p = open(json, len, f, 2, keys, 8);
     if (p != Parse::Ok) return p;
-    int64_t ttl, rs;
+    int64_t ttl, rs, bid;
     if (!header(f, out.seq, out.up) || !get_num(f.find("l"), -1.0, 1.0, out.l) || !get_num(f.find("r"), -1.0, 1.0, out.r) ||
         !get_int(f.find("ttl"), 50, 1000, ttl) || !get_int(f.find("rs"), 0, kSeqMax, rs))
         return Parse::Invalid;
+    if (!get_int(f.find("bid"), 0, kSeqMax, bid) || (!bid && (rs || out.l || out.r))) return Parse::Invalid;
+    out.bid = static_cast<uint32_t>(bid);
     out.ttl = ttl;
     out.rs = static_cast<uint32_t>(rs);
     return Parse::Ok;
 }
 
 Parse parse_manual(const char* json, size_t len, CmdManual& out) {
-    static const char* const keys[] = {"v", "seq", "up", "l", "r", "ttl", "rs", "src"};
+    static const char* const keys[] = {"v", "seq", "up", "l", "r", "ttl", "bid", "rs", "src"};
     Flat f;
-    Parse p = open(json, len, f, 2, keys, 8);
+    Parse p = open(json, len, f, 3, keys, 9);
     if (p != Parse::Ok) return p;
-    int64_t ttl, rs;
+    int64_t ttl, rs, bid;
     if (!header(f, out.seq, out.up) || !get_num(f.find("l"), -1.0, 1.0, out.l) || !get_num(f.find("r"), -1.0, 1.0, out.r) ||
         !get_int(f.find("ttl"), 50, 1000, ttl) || !get_int(f.find("rs"), 0, kSeqMax, rs) || !src_match(f.find("src"), false))
         return Parse::Invalid;
+    if (!get_int(f.find("bid"), 0, kSeqMax, bid) || (!bid && (rs || out.l || out.r))) return Parse::Invalid;
+    out.bid = static_cast<uint32_t>(bid);
     out.ttl = ttl;
     out.rs = static_cast<uint32_t>(rs);
     copy_str(f.find("src"), out.src, sizeof out.src);
@@ -610,16 +614,22 @@ Parse parse_manual(const char* json, size_t len, CmdManual& out) {
 }
 
 Parse parse_mode(const char* json, size_t len, CmdMode& out) {
-    static const char* const keys[] = {"v", "seq", "up", "m", "src"};
+    static const char* const keys[] = {"v", "seq", "up", "m", "src", "bid", "rs"};
     Flat f;
-    Parse p = open(json, len, f, 2, keys, 5);
+    Parse p = open(json, len, f, 3, keys, 7);
     if (p != Parse::Ok) return p;
     if (!header(f, out.seq, out.up) || !src_match(f.find("src"), true)) return Parse::Invalid;
+    int64_t bid, rs;
+    if (!get_int(f.find("bid"), 0, kSeqMax, bid) || !get_int(f.find("rs"), 0, kSeqMax, rs))
+        return Parse::Invalid;
+    out.bid = static_cast<uint32_t>(bid);
+    out.rs = static_cast<uint32_t>(rs);
     const Member* m = f.find("m");
     if (str_is(m, "auto")) out.m = Mode::Auto;
     else if (str_is(m, "manual")) out.m = Mode::Manual;
     else if (str_is(m, "estop")) out.m = Mode::Estop;
     else return Parse::Invalid;
+    if (!bid && (rs || out.m != Mode::Estop)) return Parse::Invalid;
     copy_str(f.find("src"), out.src, sizeof out.src);
     return Parse::Ok;
 }

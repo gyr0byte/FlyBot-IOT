@@ -12,7 +12,7 @@ Repository attributes specify LF for text and CRLF for Windows scripts. The chec
 
 | Component | Implemented architecture and evidence |
 | --- | --- |
-| Messaging | Native Mosquitto with authenticated MQTT and role ACLs. Windows has loopback and LAN configurations. Azure uses loopback MQTT and a configured ESP32 TLS listener with external access blocked. The [revision 10 contract](message-contract.md) and [Draft 2020-12 schemas](schemas/) define topics, validation, sequencing, clocks and timing. The shared Python validator is in [`contract/`](../contract/). |
+| Messaging | Native Mosquitto with authenticated MQTT and role ACLs. Windows has loopback and LAN configurations. Azure uses loopback MQTT and a configured ESP32 TLS listener with external access blocked. The [revision 11 contract](message-contract.md) and [Draft 2020-12 schemas](schemas/) define topics, validation, sequencing, clocks and timing. The shared Python validator is in [`contract/`](../contract/). |
 | Edge | ESP32 C++ under PlatformIO, Arduino-ESP32, FreeRTOS and ESP-IDF `esp-mqtt`. TB6612FNG motor driver, dual MQ-3 channels, ultrasonic ranger, light and battery sensing. Local obstacle stop, looming escape, habituation, command TTL, 500 ms command watchdog and fallback run without a cloud round trip. See [firmware](../firmware/README.md), [`tasks.cpp`](../firmware/src/tasks.cpp) and the [pin map](pin-map.md). |
 | Digital twin | Python, Paho MQTT, seeded YAML scenarios, pygame view, real-time and lockstep modes, CSV batch tools. It uses the robot's MQTT messages and mirrors edge logic. See [simulator](../sim/README.md), [`runner.py`](../sim/flybot_sim/runner.py) and [`edge.py`](../sim/flybot_sim/edge.py). |
 | Brain, logging and bot | One Python project with a sensor-clocked controller, rule-based baseline, NumPy LIF engine and data-driven circuits. The mushroom-body model uses dopamine-gated synaptic depression. The logger writes SQLite and serves a loopback FastAPI read API. Telegram long-polls and uses its own MQTT role. See [brain](../brain/README.md), [`__main__.py`](../brain/flybot_brain/__main__.py), [`logger/`](../brain/flybot_brain/logger/) and [`bot/`](../brain/flybot_brain/bot/). |
@@ -26,7 +26,7 @@ Testing below refers to recorded repository evidence. The Azure acceptance repor
 | Phase | Implementation and verification |
 | --- | --- |
 | 0 · Project setup | Conventions, shared repo, ignore rules and sanitized environment examples present. D: tooling paths are documented. |
-| 1 · MQTT contract | Revision 10 implemented. Contract, schema, ACL and strict parser coverage exists in [`contract/tests/`](../contract/tests/) and the firmware checks. |
+| 1 · MQTT contract | Revision 11 implemented. Contract, schema, ACL and strict parser coverage exists in [`contract/tests/`](../contract/tests/) and the firmware checks. |
 | 2 · Broker | Native Mosquitto configuration, generated ACL and password setup present. The [infra README](../infra/README.md) records 182/182 local ACL tests. |
 | 3 · Digital twin | Interactive and headless simulation, mirrored edge safety and lockstep implemented. Local unit and real-broker simulation tests are recorded in the [simulator README](../sim/README.md) and [firmware summary](firmware-summary.md). |
 | 4 · Baseline | Brain entry point, sensor-clocked control, stale-input handling and rule-based controller implemented. Unit tests and local MQTT simulator batches are documented in the [brain README](../brain/README.md). |
@@ -148,9 +148,29 @@ and no saved bench keys. HTTP setup is bench-only. Both images built, 39 native 
 and host callback and loopback tests passed. No board handshake, at-rest protection, motor
 acceptance or cloud access was established. See [reproduction and provisioning](../firmware/README.md#provisioning-and-tls).
 
+## Task 013B.3 coordinated engineering revision (2026-12-15)
+
+A delayed motor reply from another boot moved the revision 10 simulator because the
+new boot reused the sensor sequence. Revision 11 binds automatic, manual and live
+mode requests to the originating frame. Legacy movement fails closed. The [audit
+register](firmware-readiness-audit.md#task-013b3-engineering-verification) records
+the failing baseline, fixes, host tests, linked image and outstanding measurements.
+
+**Research boundary.** The operator returned `D:\FlyBot-Research\flybot-results.zip`
+with reported SHA-256 `385111d5038905fc76465a99a8cd33b1c1e4b224a5fcf46e50220245d443b30a`,
+6,930 trials and 1,530 experimental units. No archive access or verification in this
+task. Use a separate checkout of `a7e844bbd96e6432d30c90ff30468b5875a09d34` for
+future Phase 5.13C analysis. Never substitute this engineering simulator, firmware or
+regenerated engineering test vectors for the frozen source, inputs or results.
+
 ## Next work in dependency order
 
-1. Task 013B.3 must resolve boot identity with explicit contract approval and gate on-target TLS and provisioning acceptance. Confirm hardware and wiring without power, then follow the [staged checks](firmware-readiness-audit.md#staged-acceptance-plan) with motor power isolated.
-2. During a separately authorized VM startup, verify automatic recovery and retained e-stop before allowing external ESP32 TLS. Verify certificate rejection, then exercise physical watchdog, fallback and movement safety before calibrated trials.
-3. Verify live Telegram, complete the dependency security review, and rehearse neural snapshot, broker and fresh-VM recovery.
-4. Ingest formal results and run the predeclared analysis, reevaluate historical sleep findings where applicable, and finish the research documentation, soak testing and demo rehearsal.
+1. Obtain separate Task 013C approval. Complete unpowered inspection and independent
+   isolation, then follow the [staged checks](firmware-readiness-audit.md#staged-acceptance-plan).
+   Motor power remains disconnected until separately cleared.
+2. Complete dependency review and the [coordinated upgrade](azure-commissioning.md#task-013b3-coordinated-release-and-rollback)
+   during a separately approved VM session. Verify recovery, E-STOP, snapshot and
+   history compatibility. Keep external 8883 blocked until explicit commissioning approval.
+3. Verify on-target provisioning, certificate rejection, supervised time expiry,
+   queue pressure, runtime heap and stack, GPIO, watchdog and worst-case motion timing.
+   Live Telegram, recovery rehearsal, research analysis and demo remain separate work.

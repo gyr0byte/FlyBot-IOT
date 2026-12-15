@@ -163,7 +163,8 @@ def run_lockstep(sim: Simulation, done: Callable[[Simulation], bool],
             except queue.Empty:
                 break
             sim.handle(item)
-            matched = item[0] == "msg" and item[1] == "cmd/motor" and item[2]["rs"] == seq
+            matched = item[0] == "msg" and item[1] == "cmd/motor" and not item[3] and (
+                item[2]["bid"], item[2]["rs"]) == (sim.bid, seq)
         if matched:
             st.matched += 1
             in_row = 0

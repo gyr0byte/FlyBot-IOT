@@ -123,5 +123,5 @@ class Driver:
         lr = ACTIONS[action]
         if lr is None:
             return                              # silent: let the robot's watchdog act
-        self._publish("cmd/motor", l=lr[0], r=lr[1], ttl=self.ttl, rs=msg["seq"])
+        self._publish("cmd/motor", l=lr[0], r=lr[1], ttl=self.ttl, bid=msg["bid"], rs=msg["seq"])
         self.sent += 1
