@@ -20,6 +20,7 @@ void setup() {
     esp_task_wdt_init(TASK_WDT_TIMEOUT_S, true);
 
     // Boot ID (contract section 2): drawn after the radio is on, when esp_random() is truly random.
+    WiFi.persistent(false);
     WiFi.setHostname("flybot-01");
     WiFi.mode(WIFI_STA);
     do {

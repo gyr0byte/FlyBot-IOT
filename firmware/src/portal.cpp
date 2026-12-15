@@ -1,5 +1,14 @@
 #include "portal.h"
 
+#ifdef FLYBOT_PRODUCTION
+namespace portal {
+static bool inhibited;
+void start() { inhibited = true; }
+bool active() { return inhibited; }
+void loop() {}
+}
+#else
+#include <cstring>
 #include <DNSServer.h>
 #include <WebServer.h>
 #include <WiFi.h>
@@ -18,7 +27,12 @@ int64_t g_started = 0;
 DNSServer g_dns;
 WebServer g_web(80);
 String g_networks;   // <option> list from the scan at start
-int64_t g_restart_at = 0;
+bool serving = false;
+String nonce;
+
+bool authorized() {
+    return nonce.length() == 32 && g_web.arg("nonce") == nonce;
+}
 
 String esc(const char* s) {
     String o;
@@ -51,6 +65,8 @@ void page_root() {
     h += ", firmware ";
     h += flybot::cfg::FIRMWARE_VERSION;
     h += "</small></p><form method=post action=/save>";
+    String token = "<input type=hidden name=nonce value='" + nonce + "'>";
+    h += token;
     h += "<label>Wi-Fi network</label><select name=ssid_pick><option value=''>(type below)</option>";
     h += g_networks;
     h += "</select><input name=ssid placeholder='or type the name' value='";
@@ -66,9 +82,10 @@ void page_root() {
     h += "<label>MQTT password for user ";
     h += esc(s.user);
     h += "</label><input name=mpass type=password placeholder='unchanged if empty'>";
-    h += "<button>Save and restart</button></form>";
-    h += "<form method=post action=/forget><button>Forget saved settings (use the built-in ones)</button></form>";
+    h += "<button>Save</button></form>";
+    h += "<form method=post action=/forget>" + token + "<button>Forget saved settings (use the built-in ones)</button></form>";
     h += "</body></html>";
+    g_web.sendHeader("Cache-Control", "no-store");
     g_web.send(200, "text/html", h);
 }
 
@@ -77,7 +94,18 @@ void page_save() {
     settings_load(s);
     String ssid = g_web.arg("ssid_pick").length() ? g_web.arg("ssid_pick") : g_web.arg("ssid");
     String host = g_web.arg("host");
-    long port = g_web.arg("port").toInt();
+    String digits = g_web.arg("port");
+    long port = digits.toInt();
+    if (!authorized() || strlen(host.c_str()) != host.length() || strlen(ssid.c_str()) != ssid.length() ||
+        strlen(g_web.arg("wpass").c_str()) != g_web.arg("wpass").length() ||
+        strlen(g_web.arg("mpass").c_str()) != g_web.arg("mpass").length() ||
+        (port != s.port && !g_web.arg("mpass").length()) || digits.length() > 5 || strspn(digits.c_str(), "0123456789") != digits.length() ||
+        (host != s.host && !g_web.arg("mpass").length()) ||
+        (s.tls && !g_web.hasArg("tls") && !g_web.arg("mpass").length()) ||
+        (ssid != s.ssid && !g_web.arg("wpass").length())) {
+        g_web.send(400, "text/plain", "Check credentials and reload the form.");
+        return;
+    }
     if (ssid.length() < 1 || ssid.length() > 32 || host.length() < 1 || host.length() > 63 || port < 1 || port > 65535 ||
         g_web.arg("wpass").length() > 64 || g_web.arg("mpass").length() > 64) {
         g_web.send(400, "text/html", String(FPSTR(kHead)) + "<p>Please check the values.</p><a href=/>Back</a>");
@@ -93,32 +121,30 @@ void page_save() {
     s.host[sizeof s.host - 1] = '\0';
     s.port = static_cast<uint16_t>(port);
     s.tls = g_web.hasArg("tls");
-    s.mqtt_pass[0] = '\0';  // empty = keep the stored / built-in one
     if (g_web.arg("mpass").length()) {
         strncpy(s.mqtt_pass, g_web.arg("mpass").c_str(), sizeof s.mqtt_pass - 1);
         s.mqtt_pass[sizeof s.mqtt_pass - 1] = '\0';
     }
     bool ok = settings_save(s);
-    g_web.send(200, "text/html",
-               String(FPSTR(kHead)) + (ok ? "<p>Saved. The robot restarts and joins <b>" + esc(s.ssid) + "</b>.</p>"
-                                          : "<p>Saving failed.</p>"));
-    g_restart_at = app::now_ms() + 1500;
+    g_web.send(ok ? 200 : 500, "text/plain", ok ? "Saved. Reset manually." : "Saving failed.");
 }
 
 void page_forget() {
-    settings_forget();
-    g_web.send(200, "text/html", String(FPSTR(kHead)) + "<p>Forgotten. Restarting with the built-in settings.</p>");
-    g_restart_at = app::now_ms() + 1500;
+    bool ok = authorized() && settings_forget();
+    g_web.send(ok ? 200 : 500, "text/plain", ok ? "Cleared. Reset manually." : "Clear failed.");
 }
 
 }  // namespace
 
 void start() {
-    if (g_active) return;
+    if (g_active || !app::portal_requested()) return;
     g_active = true;
     g_started = app::now_ms();
     WiFi.disconnect(true);
-    WiFi.mode(WIFI_AP_STA);
+    const char* key = settings_portal_password();
+    if (strlen(key) != 32 || strspn(key, "0123456789abcdefABCDEF") != 32 ||
+        std::strspn(key, String(key[0]).c_str()) == 32) return;
+    WiFi.mode(WIFI_STA);
     esp_task_wdt_reset();
     int n = WiFi.scanNetworks();  // about 2 s (the watchdog allows 5)
     esp_task_wdt_reset();
@@ -131,7 +157,15 @@ void start() {
     WiFi.scanDelete();
     char ap[32];
     snprintf(ap, sizeof ap, "FlyBot-Setup-%04X", static_cast<unsigned>(app::g_bid & 0xFFFF));
-    WiFi.softAP(ap, settings_portal_password());
+    if (!WiFi.mode(WIFI_AP) || !WiFi.softAP(ap, key)) {
+        WiFi.mode(WIFI_OFF);
+        return;
+    }
+    char token[33];
+    snprintf(token, sizeof token, "%08lx%08lx%08lx%08lx", (unsigned long)esp_random(),
+             (unsigned long)esp_random(), (unsigned long)esp_random(), (unsigned long)esp_random());
+    nonce = token;
+    serving = true;
     g_dns.start(53, "*", WiFi.softAPIP());
     g_web.on("/", HTTP_GET, page_root);
     g_web.on("/save", HTTP_POST, page_save);
@@ -148,15 +182,17 @@ void start() {
 bool active() { return g_active; }
 
 void loop() {
-    if (!g_active) return;
+    if (!serving) return;
+    if (app::now_ms() - g_started > flybot::cfg::PORTAL_TIMEOUT_MS) {
+        g_web.stop();
+        g_dns.stop();
+        WiFi.softAPdisconnect(true);
+        serving = false;
+        return;  // terminal inhibit until deliberate reset
+    }
     g_dns.processNextRequest();
     g_web.handleClient();
-    int64_t now = app::now_ms();
-    if ((g_restart_at && now >= g_restart_at) || now - g_started > flybot::cfg::PORTAL_TIMEOUT_MS) {
-        Serial.println("[portal] restarting");
-        delay(100);
-        ESP.restart();
-    }
 }
 
 }  // namespace portal
+#endif

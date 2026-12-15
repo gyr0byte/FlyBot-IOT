@@ -176,11 +176,14 @@ Use the [staged acceptance gates](firmware-readiness-audit.md#staged-acceptance-
 
 ## 10. Setup portal (plan step 6.12)
 
+Bench only. All portal checks require the [unique AP key](../firmware/README.md#provisioning-and-tls),
+an isolated network and disconnected motor power. Production has no HTTP setup interface.
+
 - [ ] Hold both buttons for 3 s within a minute of a reset (or type `portal`). Join `FlyBot-Setup-xxxx` from a phone with the
       portal password from `secrets.h`; the setup page opens (or browse to `http://192.168.4.1/`).
-- [ ] Change the broker address to something wrong, save: the robot restarts and keeps trying
-      (`[mqtt] connecting`). Open the portal again and put the right address back.
-- [ ] `forget` (console) returns to the values in `secrets.h`.
+- [ ] Enter a synthetic isolated bench endpoint with fresh test credentials. Verify save, failure
+      and timeout leave standby inhibited. Verify the saved values only after deliberate reset.
+- [ ] `forget` (console) clears overrides and stays inhibited until deliberate reset.
 
 **Done when:** Wi-Fi and broker can be changed from a phone without reflashing.
 

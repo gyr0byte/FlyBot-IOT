@@ -128,7 +128,7 @@ The [readiness audit](firmware-readiness-audit.md) recorded seven P0 and four P1
 
 The [closure register](firmware-readiness-audit.md#task-013b1-software-closure) maps the failing baseline and correction for P0-1 through P0-7 and P1-4. The ESP32 final standby gate now enforces a queue-independent stop and inhibits portal and calibration entry. Commands require a recent current-context sensor reference, expire from callback receipt time and stop mixed output when the applicable deadline is reached. Both edge implementations require verified range and retain eligible local fallback. Revision 10 cannot disambiguate a delayed response with a sequence that collides after reboot. The ESP32 image built, and 36 native, 365 deterministic simulator/contract and five loopback MQTT tests passed.
 
-**Hardware commissioning remains blocked.** Task 013B.2 owns the TLS date and provisioning work. Board measurements, wiring and pull-down verification, and independent motor-power isolation remain open. The edge corrections can affect future simulator outcomes. Historical experimental outputs remain attributed to the source commit recorded with them.
+**Hardware commissioning remains blocked.** Task 013B.2 offline results are recorded below. Board measurements, wiring and pull-down verification, and independent motor-power isolation remain open. The edge corrections can affect future simulator outcomes. Historical experimental outputs remain attributed to the source commit recorded with them.
 
 ## Discrepancies, risks and remaining dependencies
 
@@ -139,9 +139,18 @@ The [closure register](firmware-readiness-audit.md#task-013b1-software-closure) 
 - `brain/weights` needs receiver-side length checks against `n`. [Offline imports](../brain/README.md#import-simulator-trials-offline) distinguish historical, commissioning and formal records and exclude invalid attempts from descriptive arrival rates. Physical trial recording is pending.
 - Trial ingestion was checked against an older SQLite schema, the existing 15-trial commissioning batch, and a synthetic returned ZIP verified by the transfer kit. Reimporting the ZIP added zero duplicate rows. Chromium verified full-filter totals with limited details and separate infrastructure counts. The formal experiment results were not used.
 
+## Task 013B.2 firmware TLS and provisioning
+
+P1-1 and P1-2 have production software corrections and [offline evidence](firmware-readiness-audit.md#task-013b2-offline-verification).
+The pinned Arduino build adds a per-chain date check, exact DNS SAN and serverAuth requirement.
+Production requires supervised serial UTC, an approved private CA, dedicated credentials, TLS 8883
+and no saved bench keys. HTTP setup is bench-only. Both images built, 39 native tests passed,
+and host callback and loopback tests passed. No board handshake, at-rest protection, motor
+acceptance or cloud access was established. See [reproduction and provisioning](../firmware/README.md#provisioning-and-tls).
+
 ## Next work in dependency order
 
-1. Close the remaining TLS and provisioning blockers in Task 013B.2. Confirm hardware and wiring without power, then follow the [staged checks](firmware-readiness-audit.md#staged-acceptance-plan) with motor power isolated.
+1. Task 013B.3 must resolve boot identity with explicit contract approval and gate on-target TLS and provisioning acceptance. Confirm hardware and wiring without power, then follow the [staged checks](firmware-readiness-audit.md#staged-acceptance-plan) with motor power isolated.
 2. During a separately authorized VM startup, verify automatic recovery and retained e-stop before allowing external ESP32 TLS. Verify certificate rejection, then exercise physical watchdog, fallback and movement safety before calibrated trials.
 3. Verify live Telegram, complete the dependency security review, and rehearse neural snapshot, broker and fresh-VM recovery.
 4. Ingest formal results and run the predeclared analysis, reevaluate historical sleep findings where applicable, and finish the research documentation, soak testing and demo rehearsal.

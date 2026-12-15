@@ -16,8 +16,8 @@
 #define SECRET_MQTT_USER      "esp32"    // contract section 4: the robot connects as user esp32
 #define SECRET_MQTT_PASSWORD  "change-me" // MQTT_ESP32_PASS from the repository's .env
 
-// Setup portal: the robot's own Wi-Fi hotspot "FlyBot-Setup-xxxx" (at least 8 characters)
-#define SECRET_PORTAL_PASSWORD "flybot-setup"
+// Setup portal: the robot's own Wi-Fi hotspot "FlyBot-Setup-xxxx" (generate a unique 32-character random hex key per board)
+#define SECRET_PORTAL_PASSWORD ""
 
 // Root CA certificate (PEM) of the broker, used only when TLS is on. Empty = TLS off.
 #define SECRET_MQTT_CA_PEM ""

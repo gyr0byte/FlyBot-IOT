@@ -49,7 +49,7 @@ void print_status() {
     s = g_shared;
     portEXIT_CRITICAL(&g_lock);
     Settings set;
-    settings_load(set);
+    if (!settings_load(set)) Serial.println("Invalid provisioning");
     Serial.printf("FlyBot %s, robot %s, boot id %lu, reset: %s\n", cfg::FIRMWARE_VERSION, cfg::ROBOT_ID,
                   static_cast<unsigned long>(g_bid), reset_reason());
     Serial.printf("state %s, mode %s, odour %s, battery %.2f V%s, habituation %.2f\n", to_str(s.st), to_str(s.m),
@@ -75,8 +75,13 @@ void help() {
         "  buzz <name>        boot connected escape wifi low cutoff reward punish error portal\n"
         "  cal                restart the MQ-3 warm-up and baseline (clean air, robot still)\n"
         "  enc                encoder counts (if fitted)\n"
+#ifdef FLYBOT_PRODUCTION
+        "  utc <seconds>      trusted Unix seconds once per boot\n"
+        "  portal             inhibit only (no setup AP)\n"
+#else
         "  portal             open the Wi-Fi setup portal\n"
-        "  forget             forget the portal settings (back to secrets.h) and restart\n"
+        "  forget             clear bench settings and stay inhibited\n"
+#endif
         "  reboot             publish offline and restart\n"
         "  freeze             stop feeding the watchdog: the robot must restart within 5 s");
 }
@@ -85,6 +90,14 @@ void command(char* line) {
     char* cmd = strtok(line, " ");
     if (!cmd) return;
     if (!strcmp(cmd, "help") || !strcmp(cmd, "?")) help();
+#ifdef FLYBOT_PRODUCTION
+    else if (!strcmp(cmd, "utc")) {
+        char* a = strtok(nullptr, " ");
+        bool ok = a && strlen(a) == 10 && strspn(a, "0123456789") == 10 && a[0] <= '2' &&
+                  !strtok(nullptr, " ") && accept_utc(strtoul(a, nullptr, 10));
+        Serial.println(ok ? "UTC accepted" : "UTC rejected");
+    }
+#endif
     else if (!strcmp(cmd, "status")) print_status();
     else if (!strcmp(cmd, "s")) {
         char* a = strtok(nullptr, " ");
@@ -122,10 +135,8 @@ void command(char* line) {
         request_portal();
     } else if (!strcmp(cmd, "forget")) {
         latch_stop();
-        settings_forget();
-        announce_offline();
-        delay(300);
-        ESP.restart();
+        request_portal();
+        Serial.println(settings_forget() ? "Cleared. Reset manually." : "Clear failed or disabled.");
     } else if (!strcmp(cmd, "reboot")) {
         latch_stop();
         announce_offline();

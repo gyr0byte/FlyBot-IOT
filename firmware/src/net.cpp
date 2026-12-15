@@ -191,6 +191,10 @@ void mqtt_event(void*, esp_event_base_t, int32_t id, void* data) {
             handle_data(e);
             break;
         case MQTT_EVENT_ERROR:
+#ifdef FLYBOT_PRODUCTION
+            if (!e->error_handle || e->error_handle->esp_tls_cert_verify_flags ||
+                e->error_handle->error_type == MQTT_ERROR_TYPE_CONNECTION_REFUSED) latch_stop();
+#endif
             if (e->error_handle && e->error_handle->error_type == MQTT_ERROR_TYPE_CONNECTION_REFUSED)
                 Serial.printf("[mqtt] broker refused the connection (code %d): user/password?\n",
                               e->error_handle->connect_return_code);
@@ -206,12 +210,18 @@ bool mqtt_start() {
         Serial.println("[mqtt] TLS is on but SECRET_MQTT_CA_PEM is empty: not connecting");
         return false;
     }
+#ifdef FLYBOT_PRODUCTION
+    if (!clock_ready()) return false;
+#else
     if (g_set.tls && time(nullptr) < 1700000000) return false;  // certificate dates need the clock (NTP)
+#endif
     snprintf(g_uri, sizeof g_uri, "%s://%s:%u", g_set.tls ? "mqtts" : "mqtt", g_set.host, g_set.port);
     snprintf(g_client_id, sizeof g_client_id, "flybot-%s-esp32", ROBOT_ID);
     topic(g_lwt_topic, sizeof g_lwt_topic, "status");
     g_mcfg = {};
-    g_mcfg.uri = g_uri;
+    g_mcfg.host = g_set.host;
+    g_mcfg.port = g_set.port;
+    g_mcfg.transport = g_set.tls ? MQTT_TRANSPORT_OVER_SSL : MQTT_TRANSPORT_OVER_TCP;
     g_mcfg.client_id = g_client_id;
     g_mcfg.username = g_set.user;
     g_mcfg.password = g_set.mqtt_pass;
@@ -224,7 +234,10 @@ bool mqtt_start() {
     g_mcfg.network_timeout_ms = 5000;
     g_mcfg.task_prio = 5;
     g_mcfg.buffer_size = 1024;
-    if (g_set.tls) g_mcfg.cert_pem = ca;
+    if (g_set.tls) {
+        g_mcfg.cert_pem = ca;
+        g_mcfg.skip_cert_common_name_check = false;
+    }
     refresh_lwt();
     g_client = esp_mqtt_client_init(&g_mcfg);
     if (!g_client) return false;
@@ -277,23 +290,31 @@ void queue_outgoing(const Outgoing& o) {
 
 void comms_task(void*) {
     esp_task_wdt_add(nullptr);
-    settings_load(g_set);
+    if (!settings_load(g_set)) {
+        Serial.println("[config] invalid settings, inhibited");
+        request_portal();
+    }
     snprintf(g_prefix, sizeof g_prefix, "flybot/%s/", ROBOT_ID);
-    if (g_set.placeholders)
-        Serial.println("[wifi] include/secrets.h is missing: placeholder settings, the setup portal will open");
+    if (g_set.placeholders) Serial.println("[wifi] bench template, no setup AP key");
     WiFi.persistent(false);
     WiFi.setAutoReconnect(false);  // reconnects are paced here (backoff)
-    WiFi.begin(g_set.ssid, g_set.wifi_pass);
-    Serial.printf("[wifi] joining \"%s\"\n", g_set.ssid);
+    if (!portal_requested()) WiFi.begin(g_set.ssid, g_set.wifi_pass);
+
 
     int64_t boot = now_ms(), wifi_retry_at = 0, wifi_backoff = WIFI_RETRY_MIN_MS;
     int64_t next_ping = 0, next_status = 0;
-    bool wifi_up = false, ever_connected = false, ntp_started = false;
+    bool wifi_up = false, ever_connected = false;
+#ifndef FLYBOT_PRODUCTION
+    bool ntp_started = false;
+#endif
 
     for (;;) {
         esp_task_wdt_reset();
         int64_t now = now_ms();
 
+#ifdef FLYBOT_PRODUCTION
+        if (g_mqtt_started && !clock_ready()) request_portal();  // terminal inhibit, no HTTP
+#endif
         if (portal_requested() && !portal::active()) {
             if (g_client) esp_mqtt_client_stop(g_client);
             portal::start();
@@ -315,10 +336,12 @@ void comms_task(void*) {
                 ever_connected = true;
                 wifi_backoff = WIFI_RETRY_MIN_MS;
                 Serial.printf("[wifi] connected, IP %s, RSSI %d dBm\n", WiFi.localIP().toString().c_str(), WiFi.RSSI());
+#ifndef FLYBOT_PRODUCTION
                 if (!ntp_started) {
                     configTime(0, 0, NTP_SERVER);  // UTC; only for logs and TLS certificate dates
                     ntp_started = true;
                 }
+#endif
             } else {
                 Serial.println("[wifi] lost");
                 if (g_mqtt_up.exchange(false)) set_link(false, FallbackWhy::WifiLost);

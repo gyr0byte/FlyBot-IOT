@@ -1,5 +1,4 @@
-// Network settings: compiled-in defaults from secrets.h, overridden by values saved from the setup
-// portal (NVS flash, namespace "flybot"), so Wi-Fi and the broker change without reflashing.
+// Only bench builds accept portal overrides. Production rejects any saved bench record.
 #pragma once
 #include <cstdint>
 
@@ -15,8 +14,14 @@ struct Settings {
     bool placeholders;   // true if secrets.h was missing (example values compiled in)
 };
 
-void settings_load(Settings& s);
+bool settings_load(Settings& s);
 bool settings_save(const Settings& s);
-void settings_forget();   // back to the compiled-in defaults
+bool settings_forget();   // back to the compiled-in defaults
 const char* settings_ca_pem();
 const char* settings_portal_password();
+
+#ifdef FLYBOT_PRODUCTION
+const char* approved_host();
+bool accept_utc(uint32_t utc);
+bool clock_ready();
+#endif

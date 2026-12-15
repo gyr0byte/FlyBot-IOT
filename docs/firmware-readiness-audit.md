@@ -184,3 +184,125 @@ The shared lifecycle and range changes apply to the digital twin, including the 
 | From `sim`, `.venv/Scripts/python.exe -B ../.tmp/task-013b1/run_local_mqtt.py` | 0 | Five tests passed against an authenticated, isolated, nonpersistent Mosquitto listener on loopback. This exercised the Python simulator and MQTT driver. |
 
 Task 013B.2 should establish a reproducible TLS binary with certificate-date verification and close effective provisioning and endpoint policy. Scheduled bench work still requires motor power isolation, verification of the real GPIO and watchdog behavior, and measured calibration, cutoff, and E-STOP timing before powered trials.
+
+## Task 013B.2 offline verification
+
+**Commissioning stays blocked.** The P1-1 and P1-2 rows above describe the Task 013A baseline.
+The production software now addresses both findings. Device acceptance remains open.
+See [provisioning and reproduction](../firmware/README.md#provisioning-and-tls).
+
+### P1-1 and the linked verification path
+
+Reproduced on esp32dev with PlatformIO Core 6.1.18, espressif32 6.9.0, Arduino 2.0.17
+(3.20017.241212+sha.dcc1105b), ESP-IDF 4.4.7, Mbed TLS 2.28.7, Xtensa GCC
+8.4.0+2021r2-patch5, esptool 4.5.1 and NeoPixel 1.12.3. SDK sdkconfig leaves
+CONFIG_MBEDTLS_HAVE_TIME_DATE and CONFIG_ESP_TLS_INSECURE unset. In libmbedx509.a,
+both mbedtls_x509_time_is_past and mbedtls_x509_time_is_future execute entry,
+movi.n a2, 0 and retw.n. The stock bench image still has this limitation.
+
+[ESP-TLS](https://docs.espressif.com/projects/esp-idf/en/v4.4.7/esp32/api-reference/protocols/esp_tls.html)
+retains required CA and hostname verification. The production linker wraps the external
+restartable verifier reference from libmbedtls_2.a to install the Mbed TLS path callback.
+The wrapper requires the exact configured host, CA and clock, rejects unexpected competing
+callbacks and delegates to the original verifier. The callback adds errors for every path
+member outside its inclusive UTC interval and requires an exact DNS SAN and explicit serverAuth
+EKU on a non-CA leaf. Existing errors survive. See the upstream
+[TLS call](https://github.com/Mbed-TLS/mbedtls/blob/v2.28.7/library/ssl_tls.c) and
+[chain flag handling](https://github.com/Mbed-TLS/mbedtls/blob/v2.28.7/library/x509_crt.c).
+This acts during certificate verification before MQTT CONNECT. No second connection, preflight
+probe, global SDK modification or application-only feature define is involved.
+
+A pinned [IDF source build](https://docs.espressif.com/projects/esp-idf/en/v4.4.7/esp32/api-reference/kconfig.html#config-mbedtls-have-time-date)
+can enable the native predicates. [Arduino as a component](https://docs.espressif.com/projects/arduino-esp32/en/latest/esp-idf_component.html)
+could retain Arduino APIs while rebuilding IDF. Both require another SDK build and board validation.
+No compatible maintained drop-in with proven active date checks was established.
+[Arduino 3.x](https://docs.espressif.com/projects/arduino-esp32/en/latest/migration_guides/2.x_to_3.0.html)
+changes LEDC and timer interfaces and the IDF generation, requiring MQTT, PWM and watchdog review.
+Retain the pinned stack for this correction. Its maintenance age and reliance on a specific external
+call are risks. Requalify dependencies and recheck every linked release before deployment.
+
+Final synthetic production ELF SHA-256
+650ed977e02bdafcadc30923566109519b5df014461fd1d81577a5b45d13b21b,
+BIN 18afd34bcd5d1838f642f05b048302aeeec9bb7ba9914d5ceb5d1851ad4cf2b7.
+Xtensa objdump showed the following addresses in this build.
+
+| Location (hex) | Evidence |
+| --- | --- |
+| 4011fb29 in mbedtls_ssl_parse_certificate | call8 to wrapper 400d6778 |
+| 400d67b2, 400d67c3 | Loads literal 400d0470 (cc670d40 little endian, callback 400d67cc), passes it to original verifier 40135bc4 |
+| 400d67db | Calls current at 400d6668, which calls gmtime_r at 400d66ed |
+| 400d67ee and 400d680a | Both load 400d0478 (a0321740, compare at 401732a0) for valid_from and valid_to, offsets 144 and 168 |
+| 400d67f9 and 400d6815 | Conditional OR of FUTURE (0x200) and EXPIRED (1) into verification flags |
+
+### P1-2 and safety boundaries
+
+Production fixes TLS 8883, esp32, a reviewed Azure FQDN and one private trust anchor in the
+separate build input. It refuses all saved bench entries, storage errors and invalid effective
+settings. No production HTTP server, credential writes, plaintext downgrade or SNTP. The local
+operator supplies UTC once per boot. A one-hour monotonic lifetime bounds dependence on drift.
+The console and operator are trusted, with no proof against false plausible time. A trusted
+unattended source remains unresolved. Bench NTP cannot provide that assurance.
+
+Invalid settings enter the terminal portal inhibit before Wi-Fi join. Clock absence prevents MQTT
+startup and expiry after startup triggers that inhibit. Certificate flags and broker refusals
+latch stop. There is no link authorization before authenticated connection and mode SUBACK.
+Ordinary loss of a previously authorized connection can still invoke local fallback. This is
+why independent isolation remains necessary. Mode, generation, queue invalidation, calibration,
+GPIO, PWM, FreeRTOS and watchdog behavior retain the 013B.1 design. Portal save, clear and
+timeout cannot restart into a fresh latch. Verify actual error delivery, reconnects, retained stop,
+inhibit timing and resets on hardware. A power cycle still loses RAM E-STOP.
+
+Bench HTTP requires an isolated AP and unique random setup key. Writes check NVS operations,
+commit and readback. Incomplete records fail validation. A failed final commit can leave completed
+values in storage. Inspect and clear uncertain state before deliberate reset. No transactional
+rollback or power-loss qualification is claimed. The ESP32 supports
+[NVS encryption](https://docs.espressif.com/projects/esp-idf/en/v4.4.7/esp32/api-reference/storage/nvs_flash.html),
+[flash encryption](https://docs.espressif.com/projects/esp-idf/en/v4.4.7/esp32/security/flash-encryption.html)
+and [Secure Boot](https://docs.espressif.com/projects/esp-idf/en/v4.4.7/esp32/security/secure-boot-v2.html)
+with revision-specific prerequisites. This SDK disables Secure Boot and flash encryption,
+and no encrypted NVS setup was found. Silicon revision and eFuses are unverified. Assume
+physical extraction of bench NVS and production firmware secrets, and possible firmware
+replacement. Secure Boot alone does not provide confidentiality. Require separate device
+custody, key lifecycle and security review before distributing credentials. No eFuses changed.
+
+### Acceptance and handoff
+
+All rows need isolated ESP32 acceptance. Host results below use Python SSL and Mosquitto on
+ephemeral IPv4 loopback, native policy tests with fake NVS, or MinGW 14.3.0 with SDK headers,
+a simulated clock and a verifier stub calling the actual production callback.
+
+| Case | Offline result |
+| --- | --- |
+| Trusted, current, correct host | MQTT CONNACK accepted. Callback accepted both inclusive boundaries while retaining a preexisting chain error. |
+| Expired | SSL error 10 and callback EXPIRED, including simulated expired anchor |
+| Future | SSL error 9 and callback FUTURE |
+| Wrong hostname | SSL error 62, wrapper and SAN mismatch rejected |
+| Untrusted CA | SSL error 20 |
+| Missing or malformed CA | Both rejected at host trust loading |
+| Wrong MQTT password | TLS succeeded, CONNACK refused (5) |
+| Saved plaintext | Native endpoint rejects TLS off and port 1883 |
+| Wrong production host | Native approved-name mismatch and localhost rejected |
+| Invalid or unavailable UTC | Missing, bounds, repeat sample and expiry rejected |
+| Failed provisioning | All ten simulated save failure positions and erase failure reported |
+| Stale development settings | Nonclean namespace rejected by native policy. Incomplete bench read rejected. |
+| Incorrect server usage | Client-only leaf SSL error 26, missing explicit EKU rejected by callback |
+
+Both images built after rerunning sequentially following a shared build-directory collision.
+Production used 76,172/327,680 bytes static RAM and 957,845/1,966,080 flash.
+Bench used 77,392 RAM and 1,024,101 flash. Runtime TLS heap and task stack margins remain
+unmeasured. All 39 native tests passed, including 013B.1 safety and vector regressions.
+All 1,280 generated messages matched and 49 thresholds matched with the expected warm-up difference.
+
+**Task 013B.3 gate.** Revision 10 is insufficient. Clean sessions, clearing the sent ledger,
+generation invalidation and recent-sample checks limit replay, but a delayed publisher can
+deliver an old reply after reconnect when the new boot has reused rs. TLS authenticates the
+peer and cannot identify the originating sensor boot. Seek approval to require the sensor
+bid alongside rs on motor and manual commands. Brain and dashboard must copy the pair from
+the same sensor frame, invalidate cached frames on boot change and withhold commands until
+a fresh pair exists. Firmware and simulator must reject missing or mismatched IDs before
+updating stream or motion state. Preserve TTL, sequence and generation checks. Coordinate
+versioned schemas, contract package, strict parsers, fixtures and all peers with motors isolated.
+No legacy acceptance on the armed path. Test delayed old replies with identical rs across reboot,
+including manual control, plus boot-ID collision risk with the current random 32-bit ID.
+No contract change here. Keep physical and Azure commissioning blocked pending separate
+authorization, these gates and the staged safety plan.
