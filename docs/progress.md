@@ -256,13 +256,24 @@ sensor invalidated one command before arrival. Correct rejection leaves
 the strict browser gate open. The historical unexpected mode 409s lack
 server-side cause records. Deployment remains blocked.
 
+## Task 014C · Manual control acceptance (2026-12-16)
+
+**Local gate passed.** The [acceptance report](release-readiness.md#task-014c-local-control-acceptance)
+preserves 014B's 55/56 and two failed 014C rehearsals. A stable-range
+browser run and injected faults passed 58/58. Three independently restarted
+default runs each passed 56/56. All 107 default movements were accounted
+for and accepted. Faults independently demonstrated rejection on range
+loss, pre-recovery references, wrong boot, stale and unissued references,
+plus zero output on disconnect and E-STOP. No unexplained loss or unsafe
+output was observed in the final set. The change is confined to tests and
+documentation. Neural timing remains locally accepted from 014B.
+
 ## Next work in dependency order
 
 1. Obtain separate Task 013C approval. Complete unpowered inspection and independent
    isolation, then follow the [staged checks](firmware-readiness-audit.md#staged-acceptance-plan).
    Motor power remains disconnected until separately cleared.
-2. Resolve the remaining browser gate without bypassing edge rejection.
-   Qualify timing on the target, verify installed packages and rehearse
+2. Qualify timing and controls on the target, verify installed packages and rehearse
    the [coordinated upgrade](release-readiness.md) during a separately approved
    VM session. Verify recovery, E-STOP, snapshot and
    history compatibility. Keep external 8883 blocked until explicit commissioning approval.

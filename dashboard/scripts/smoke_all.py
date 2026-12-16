@@ -16,7 +16,6 @@ from __future__ import annotations
 import json
 import os
 import socket
-import statistics
 import subprocess
 import sys
 import threading
@@ -28,6 +27,8 @@ import paho.mqtt.client as mqtt
 from paho.mqtt.enums import CallbackAPIVersion
 import yaml
 
+from manual_acceptance import drive, identity, require, unique
+
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "brain"))
 from flybot_brain.config import MqttSettings, read_env  # noqa: E402
@@ -36,6 +37,7 @@ from flybot_contract import Contract, ContractError  # noqa: E402
 WORK = Path(os.environ.get("FLYBOT_DASHBOARD_SMOKE_DIR", str(ROOT / ".tmp" / "smoke"))).resolve()
 API_PORT, WEB_PORT = 8765, 3100
 WEB = f"http://127.0.0.1:{WEB_PORT}"
+NOMINAL = "--nominal" in sys.argv
 results: list[tuple[str, bool, str]] = []
 
 
@@ -62,7 +64,7 @@ def wait_port(port: int, seconds: float) -> bool:
 def run_browser(base_env: dict, captured: list, errors: list, want: set) -> None:
     """Real headless Chromium (Playwright, browsers on D:): login, live panels, every control clicked,
     smoothness, phone layout, history; then validate every message the browser tab published."""
-    env = {**base_env, "WEB_URL": WEB, "SCREEN_DIR": str(WORK),
+    env = {**base_env, "FLYBOT_NOMINAL_SMOKE": str(int(NOMINAL)), "WEB_URL": WEB, "SCREEN_DIR": str(WORK),
            "PLAYWRIGHT_BROWSERS_PATH": os.environ.get("PLAYWRIGHT_BROWSERS_PATH", r"D:\DevCache\ms-playwright")}
     before = len(captured)
     out = subprocess.run(["node", "scripts/browser_smoke.ts"], cwd=ROOT / "dashboard", capture_output=True, text=True,
@@ -95,35 +97,29 @@ def run_browser(base_env: dict, captured: list, errors: list, want: set) -> None
     verified = json.loads(secure.stdout)
     for name in verified["checks"]:
         check(name, True)
-    timeline = [json.loads(line) for line in (WORK / "sim-probe.jsonl").read_text(encoding="utf-8").splitlines()
-                if line.strip()]
-    mover = verified["driveSender"]
-    motion = [m for m in verified["motion"] if m["status"] == 202]
-    received = [e for e in timeline if e["kind"] == "manual" and e["msg"]["src"] == mover]
-    published = [m for n, m, _ in captured if n == "cmd/manual" and m.get("src") == mover]
-    (WORK / "trace.json").write_text(json.dumps({**verified, "published": published}), encoding="utf-8")
-    requests = {(m["src"], m["seq"]): m["at"] for m in motion}
-    accepted = {(e["msg"]["src"], e["msg"]["seq"]): e["wall_ms"] for e in received}
-    delivered = {(m["src"], m["seq"]) for m in published}
-    latencies = [accepted[key] - requests[key] for key in requests.keys() & accepted.keys()]
-    timing = (f"median {statistics.median(latencies):.1f} ms, max {max(latencies):.0f} ms"
-              if latencies else "no matches")
-    interval = statistics.median(b["at"] - a["at"] for a, b in zip(motion, motion[1:]))
-    check("manual entered simulator at 10 Hz with fixed 300 ms TTL and valid correlation",
-          requests.keys() == accepted.keys() == delivered and len(requests) == len(published) == len(motion)
-          and len(received) == len(motion) and len(motion) >= 18 and 85 <= interval <= 115
-          and all(e["msg"]["bid"] == e["bid"] and e["msg"]["ttl"] == 300 and e["state"] == "manual" and
-                  0 <= e["sensor_seq"] - e["msg"]["rs"] <= 5 for e in received)
-          and all(0 <= ms < 225 for ms in latencies),
-          f"{len(received)}/{len(motion)} received, median interval {interval:.0f} ms; "
-          f"browser dispatch to simulator receipt {timing}")
-    ttl = [e for e in timeline if e["kind"] == "ttl" and e["msg"]["src"] == mover and e["wall_ms"] >= verified["lossAt"]]
-    executed = any(e["kind"] == "output" and e["msg"]["src"] == mover and e["allowed"]
-                   and e["output"] != [0, 0] for e in timeline)
-    check("edge target became zero on TTL after browser closed without a zero command",
-          executed and bool(ttl) and bool(received) and ttl[0]["msg"] == received[-1]["msg"]
-          and not ttl[0]["allowed"] and ttl[0]["output"] == [0, 0]
-          and ttl[0]["target"] == [0, 0] and 0 <= ttl[0]["robot_ms"] - ttl[0]["expired_ms"] <= 20)
+    with (WORK / "sim-probe.jsonl").open(encoding="utf-8") as stream:
+        timeline = [json.loads(line) for line in stream if line.endswith("\n")]
+    published = [m for n, m, _ in captured if n == "cmd/manual"]
+    sensors = [m for n, m, _ in captured if n == "sensors"]
+    (WORK / "trace.json").write_text(json.dumps({**verified, "published": published, "sensors": sensors}),
+                                     encoding="utf-8")
+    category = "nominal" if NOMINAL else "default"
+    try:
+        browser = unique((m for m in rep["controls"] if m["topic"] == "cmd/manual" and m["status"] == 202),
+                         lambda m: (m["src"], int(m["seq"])))
+        require(browser.keys() == {identity(m) for m in published if m["src"] == rep["src"]},
+                "unmatched UI publication")
+        ordering = unique(verified["ordering"])
+        require(len(ordering) == 2 and ordering.keys() == {identity(m) for m in published
+                if m["src"] == verified["ordering"][0]["src"]}, "unmatched ordering tab")
+        require(not errors, "invalid MQTT message")
+        detail, loss = drive(timeline, published, sensors, verified, NOMINAL)
+    except (KeyError, ValueError, StopIteration) as exc:
+        check(f"{category} manual accounting and latency", False, repr(exc))
+        check(f"{category} browser loss verified", False, "incomplete evidence")
+    else:
+        check(f"{category} manual accounting and latency", True, detail)
+        check(f"{category} browser loss verified", True, loss)
     check("simulator received dashboard emergency stop", any(e["kind"] == "estop" and e["mode"] == "estop" for e in timeline))
 
 def main() -> int:
@@ -178,7 +174,7 @@ def main() -> int:
             msg = json.loads(m.payload)
         except ValueError:
             return
-        if str(msg.get("src", "")).startswith("dash-"):
+        if name == "sensors" or str(msg.get("src", "")).startswith("dash-"):
             try:
                 contract.decode(name, m.payload)
                 captured.append((name, msg, bool(m.retain)))
@@ -186,6 +182,8 @@ def main() -> int:
                 errors.append(f"{name}: {e}")
     v.on_connect = lambda cl, *a: cl.subscribe(contract.prefix + "#", qos=1)
     v.on_message = on_msg
+    if s.host != "127.0.0.1" or env_file.get("MQTT_HOST") not in ("localhost", "127.0.0.1"):
+        raise RuntimeError("smoke requires an isolated loopback broker")
     v.connect(s.host, s.port)
     v.loop_start()
 
@@ -201,7 +199,9 @@ def main() -> int:
         start("api", [bp, "-B", "-m", "flybot_brain.logger", "--db", str(db), "api", "--port", str(API_PORT)], ROOT / "brain")
         probe = WORK / "sim-probe.jsonl"
         probe.write_text("", encoding="utf-8")
-        start("sim", [sp, "-B", str(ROOT / "dashboard/scripts/sim_probe.py")],
+        fixture = probe.with_suffix(".fixture")
+        fixture.unlink(missing_ok=True)
+        start("sim", [sp, "-B", str(ROOT / "dashboard/scripts/sim_probe.py")] + (["--nominal"] if NOMINAL else []),
               ROOT / "sim", {"FLYBOT_SIM_PROBE": str(probe)})
         start("web", ["node", "node_modules/next/dist/bin/next", "start", "-H", "127.0.0.1", "-p", str(WEB_PORT)],
               ROOT / "dashboard", web_env)
@@ -282,6 +282,14 @@ def main() -> int:
 
         if "--browser" in sys.argv:
             run_browser(base_env, captured, errors, want)
+            if NOMINAL:
+                from interlock_smoke import exercise
+                try:
+                    detail = exercise(WORK, WEB, password, contract, captured, env_file)
+                except Exception as exc:
+                    check("injected interlocks", False, repr(exc))
+                else:
+                    check("injected interlocks", True, detail)
     finally:
         v.loop_stop()
         v.disconnect()

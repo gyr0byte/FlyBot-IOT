@@ -17,7 +17,10 @@ const robotId = env.FLYBOT_ROBOT_ID ?? "01";
 const url = `ws://${(env.MQTT_HOST ?? "127.0.0.1").replace("localhost", "127.0.0.1")}:${env.MQTT_WS_PORT ?? "9001"}`;
 const ob = new Outbox();
 const seen: Record<string, number> = {};
-let frame: { bid: number; seq: number } | undefined;
+type Frame = { bid: number; seq: number; up: number; d: number | null };
+let frame: Frame | undefined;
+let status: { bid: number; up: number; st: string } | undefined;
+let previous: Frame | undefined;
 let lastAck: { src: string; seq: number; ok: boolean } | null = null;
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
@@ -29,7 +32,8 @@ client.on("message", (t, payload) => {
   if (!name || !payload.length) return;
   seen[name] = (seen[name] ?? 0) + 1;
   const m = JSON.parse(payload.toString());
-  if (name === "sensors") frame = m;
+  if (name === "sensors") { previous = frame; frame = m; }
+  if (name === "status") status = m;
   if (name === "brain/state" && m.ack) lastAck = m.ack;
 });
 
@@ -57,9 +61,20 @@ async function main() {
   const sent: string[] = [];
   const plain = async (label: string, o: Outgoing) => { await send(o); sent.push(label); await sleep(150); };
 
-  await plain("mode manual", ob.mode("manual", frame));
-  for (let i = 0; i < 5; i++) await plain("manual drive", ob.manual(0.4, 0.4, frame ?? null));
-  await plain("manual stop", ob.manual(0, 0, frame ?? null));
+  // A retained request cannot confirm mode. Never reuse the selecting frame.
+  const stable = () => !!frame && previous?.bid === frame.bid && previous.d !== null && frame.d !== null;
+  if (!await waitFor(stable, 3000)) throw new Error("no valid range");
+  const selecting = frame!;
+  await plain("mode manual", ob.mode("manual", selecting));
+  if (!await waitFor(() => status?.st === "manual" && status.bid === selecting.bid &&
+      status.up >= selecting.up && !!frame && frame.up > status.up, 3000)) throw new Error("manual unconfirmed");
+  for (let i = 0; i < 5; i++) {
+    if (!await waitFor(stable, 3000)) throw new Error("range unavailable");
+    await plain("manual drive", ob.manual(0.4, 0.4, frame ?? null));
+  }
+  // Match the dashboard release path. A frame-bound zero is still a
+  // live command subject to ramping, while (0, 0) cancels demand.
+  await plain("manual stop", ob.manual(0, 0, null));
   await plain("mode auto", ob.mode("auto", frame));
   await plain("reward", ob.reward(1));
   await plain("punish", ob.reward(-1));

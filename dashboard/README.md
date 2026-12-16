@@ -49,8 +49,26 @@ From `dashboard/`, run `node --test scripts/commands.test.ts`, `npm.cmd run type
 ```powershell
 $env:PLAYWRIGHT_BROWSERS_PATH = 'D:\DevCache\ms-playwright'
 $env:TEMP = $env:TMP = (Resolve-Path .tmp).Path
+brain\.venv\Scripts\python.exe -B dashboard\scripts\smoke_all.py --browser --nominal
 brain\.venv\Scripts\python.exe -B dashboard\scripts\smoke_all.py --browser
+brain\.venv\Scripts\python.exe -B -m unittest discover -s dashboard/scripts -v
 ```
+
+Use a disposable authenticated **loopback-only** broker, synthetic roles and no
+other clients. Both runs publish retained modes. The nominal run also creates
+intentionally invalid movement references, interrupts the simulator MQTT
+connection and exercises E-STOP. Use a separate empty
+`FLYBOT_DASHBOARD_SMOKE_DIR` for each run and restart the stack between runs.
+
+* `--browser --nominal` supplies a constant one-metre echo to the test twin.
+  Every movement must arrive and be accepted. The sustained drive must satisfy
+  the original timing, ownership, expiry and output checks. A separate fault
+  phase follows the browser checks.
+* `--browser` uses unmodified default sonar. A denied movement requires a
+  matching observed range transition, independently captured sensor, edge
+  receipt and zero unauthorized output. Missing messages, contradictory
+  evidence or unexplained decisions fail. Inspect `trace.json`,
+  `sim-probe.jsonl`, `controls.json`, `motion.json` and nominal `faults.json`.
 
 The orchestrator starts the existing brain, logger, real-time simulator and dashboard. It validates MQTT independently and tests the rendered panels, controls and history with headless Chromium. Focused tests cover rejected requests, stream and session lifecycle, credential exposure, manual timing at the simulator and expiry after browser loss. The standalone MQTT smoke client still uses the loopback WebSocket diagnostic listener.
 

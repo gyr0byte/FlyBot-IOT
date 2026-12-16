@@ -72,9 +72,18 @@ try {
   const first = await tab(one);
   const payload = (topic: string, fields: object, order: number, g: string, id = first.id) =>
     ({ tab: id, order, grant: g, topic, fields });
-  const send = async (data: object | string, origin = web) => (await context.request.post(web + "/api/commands", {
-    data, headers: { origin, "content-type": "application/json" },
-  })).status();
+  const ordering: { src: string; seq: number }[] = [];
+  const send = async (data: object | string, origin = web) => {
+    const response = await context.request.post(web + "/api/commands", {
+      data, headers: { origin, "content-type": "application/json" },
+    });
+    if (response.status() === 202 && typeof data === "object" && "topic" in data && data.topic === "cmd/manual") {
+      const headers = response.headers();
+      assert.equal(headers["x-flybot-src"], first.src);
+      ordering.push({ src: headers["x-flybot-src"], seq: Number(headers["x-flybot-seq"]) });
+    }
+    return response.status();
+  };
   const wrong = payload("cmd/manual", { l: .2, r: .2 }, 1, await grant(one));
   assert.equal(await send(wrong, "https://invalid.example"), 403);
   assert.equal(await send({ ...wrong, topic: "sensors" }), 400);
@@ -136,7 +145,14 @@ try {
   assert.ok(pad);
   await two.mouse.move(pad.x + pad.width * .5, pad.y + pad.height * .85);
   await two.mouse.down();
-  await two.waitForTimeout(2150);
+  const held = two.waitForTimeout(2150);
+  if (process.env.FLYBOT_NOMINAL_SMOKE === "1") {
+    await one.waitForFunction((src) => window.flybotProbe.some((e) =>
+      e.name === "cmd/manual" && e.msg?.src === src), driveSender, { timeout: 1500 });
+    assert.equal(await send(payload("cmd/manual", { l: .2, r: .2 }, 2, await grant(one))), 409);
+    checks.push("competing tab cannot take ownership during sustained drive");
+  }
+  await held;
   await two.evaluate(() => { window.flybotStopRequests = true; });
   await Promise.all(motionResponses);
   assert.ok(motion.every((m) => m.status !== 202 ||
@@ -146,7 +162,18 @@ try {
   lossAt = Date.now();
   await two.close();
   await one.waitForTimeout(750);
-  const oldGrant = await grant(one);
+  // The stop-ordering case needs a valid initial demand. Wait before
+  // issuing it, never retry a refused action.
+  await one.waitForFunction(() => {
+    const last = window.flybotProbe.filter((e) => e.name === "sensors").slice(-2);
+    return last.length === 2 && last.every((e) => typeof e.msg?.d === "number");
+  });
+  const previousGrant = await grant(one);
+  const fresh = await one.waitForFunction((previous) => {
+    const latest = window.flybotProbe.filter((e) => e.kind === "grant").at(-1)?.grant;
+    return latest && latest !== previous ? latest : false;
+  }, previousGrant);
+  const oldGrant = String(await fresh.jsonValue());
   assert.equal(await send(payload("cmd/manual", { l: .2, r: .2 }, 2, oldGrant)), 202);
   assert.equal(await send(payload("cmd/manual", { l: 0, r: 0 }, 4, "")), 202);
   assert.equal(await send(payload("cmd/manual", { l: .2, r: .2 }, 3, oldGrant)), 409);
@@ -204,8 +231,10 @@ try {
     headers: { Cookie: rawCookie, Origin: web, "Content-Type": "application/json" }, body: JSON.stringify(wrong) });
   assert.equal(replay.status, 401);
   checks.push("logout promptly closes stream and revokes captured cookie");
-  console.log(JSON.stringify({ checks, driveSender, motion, lossAt }));
+  console.log(JSON.stringify({ checks, driveSender, motion, lossAt, ordering }));
 } finally {
+  if (process.env.SCREEN_DIR)
+    fs.writeFileSync(path.join(process.env.SCREEN_DIR, "motion.json"), JSON.stringify({ driveSender, motion, lossAt }));
   const clock = process.env.DASHBOARD_TEST_CLOCK_FILE;
   if (clock) fs.writeFileSync(clock, "0");
   await browser.close();

@@ -6,9 +6,109 @@ The [commissioning record](azure-commissioning.md) remains historical.
 Keep the VM deallocated pending a separately authorized maintenance session.
 No physical acceptance or public MQTT access is authorized by this review.
 
+## Task 014C local control acceptance
+
+**Local control gate passed on 16 December 2026.** The earlier neural
+timing result is unchanged. Azure qualification, deployment approval and
+physical commissioning remain open.
+
+### Why the checks are separate
+
+The 014B **55/56** result stands. The test required every HTTP-accepted
+movement to become an edge command even when the edge had subsequently
+lost authorization. [Revision 11](message-contract.md#36-flybot01cmdmode) requires a
+current boot and a recent sensor issued after the last authorization change.
+Frame 1409 measured 61.5 cm at 70,450 robot ms. At 70,480 the twin lost range,
+revoked sequence 3 and applied zero output. Sequence 4 arrived at 70,485,
+before the null reading at 70,500 could reach the publisher. Range recovered
+at 70,520. Only sequence 5, referencing 70,550 and arriving at 70,580,
+restored movement. Accepting sequence 4 would have violated that rule.
+
+An audit of other senders in those runs also found the standalone WebSocket
+client sending after an unconfirmed mode selection and reusing the selecting
+frame. The client now waits for Manual status and a newer frame, and releases
+using the dashboard's context-free zero. A frame-bound zero can ramp down.
+The harness makes no automatic second attempt at a refused mode change.
+
+### Procedure and evidence
+
+Use the [isolated smoke commands](../dashboard/README.md) with synthetic
+roles and a private loopback broker. Restart all processes for each run.
+No deployable source, contract, firmware, scenario, experiment, learning
+rule or neural engine changed. The split applies only to control testing.
+
+* **Nominal** supplies a fixed 100 cm echo before the real filter. Require
+  stable range, unchanged authorization throughout the sustained drive,
+  matching Manual ownership and zero losses or denials. Exercise a competing
+  tab. Require at least 18 samples at 10 Hz, median interval 85–115 ms, every
+  dispatch-to-arrival latency below 225 ms, matching boot, reference lag
+  0–5 frames and TTL exactly 300 ms. Check actual movement, loss without a
+  stop publication, zero target and output and disabled authorization at
+  expiry. The original 20 ms expiry tolerance remains an upper bound.
+* **Default** keeps the real seeded sonar and timing checks. Join each
+  sender and sequence to independently subscribed payloads, boot-bound
+  sensor times, simulator arrivals and decisions. Evaluate physical-step
+  echo observations before each decision in inbox order. Only matching
+  evidence of range loss or a recovery invalidating the referenced sample
+  can justify a denial. Require zero unauthorized output through recovery.
+  Earlier revocation must remain stopped through the original expiry.
+  Missing, duplicate, substituted, unexplained or unsafe results fail.
+* **Injected faults** follow the nominal browser phase. The authenticated
+  API selects modes and drives. An isolated dashboard-role peer supplies
+  references the API cannot forge. Examine the twin's applied output at
+  5 ms intervals and check fresh reauthorization after range or link changes.
+  MQTT QoS 0 has no PUBACK. Neither HTTP 202 nor broker observation proves
+  execution.
+
+### Results on Windows
+
+The first harness rehearsal stopped at 46/48. A stop-ordering setup request
+returned 409 after browser loss. Its exact refusal branch was unrecorded.
+The post-reconnect drive also returned 409 while the latest recorded robot
+status was offline. Wait for a new grant and post-reconnect Manual status
+before sending. In a second rehearsal (47/48) the fault phase passed, but
+only 17 sustained samples returned 202. One request lacked a response and
+one returned 409. A 303 ms journal gap and 555 ms arrival gap coincided
+with command expiry. The source of the stall is unresolved. The probe now
+batches flushes and polls less often during timed driving while retaining
+every physics-step observation. Neither failed rehearsal completed the
+secure suite, so its dependent checks are absent from those denominators.
+
+The revised nominal run passed 58/58 including ownership and fault checks.
+All 35 movements were accepted, including 21/21 sustained samples with
+100 ms median interval and 7/11 ms median/maximum latency. Loss led to
+zero authorized output at the 300 ms deadline, 245 ms after close.
+
+Fault injections rejected wrong boot, an unissued sequence, a reference aged
+555 ms, range loss and pre-recovery demand. The 69,100 frame preceded
+loss at 69,160 and arrival at 69,165. Recovery at 69,200 did not authorize
+reuse at 69,210. A fresh frame at 69,600 supported movement at 69,620.
+Disconnect stopped movement at 69,700. Reconnect at 69,850 did not replay
+it. After a new mode request and fresh drive, E-STOP removed output at
+78,660. Times are local simulation milliseconds.
+
+| Default restart | Checks | All arrived / accepted | Sustained accepted | Median interval | Median / max latency | Close to zero |
+| --- | --- | --- | --- | --- | --- | --- |
+| 1 | 56/56 | 35 / 35 | 21/21 | 100 ms | 7 / 45 ms | 238 ms |
+| 2 | 56/56 | 36 / 36 | 22/22 | 98 ms | 6.5 / 9 ms | 259 ms |
+| 3 | 56/56 | 36 / 36 | 22/22 | 96 ms | 7 / 9 ms | 287 ms |
+
+No default movement required an interlock exception. All twelve UI mode
+clicks returned 202. Each browser loss reached zero at TTL and remained
+disarmed for at least 200 ms beyond it. A separate review covered 2,182
+consecutive fault-phase ticks, including the full interval from disconnect
+until fresh drive. All 16 audit regression tests passed, including a
+synthetic interlock trace that passes default accounting but fails nominal
+acceptance. All 376 simulator and shared contract tests, 182 ACL tests,
+five dashboard command tests, isolated outage/reconnect smoke, TypeScript
+and the production build passed. The outage smoke verified HTTP 503 and no
+replay. These checks do not explain the old 014A mode refusals or guarantee
+latency on a loaded host. Retain those findings and repeat qualification
+on the target under separate authorization.
+
 ## Task 014B local acceptance
 
-**Partial. Keep deployment blocked.** The standalone timing gate passed on
+**Partial at 014B close.** The standalone timing gate passed on
 Windows. The third of three restarted browser runs missed one required edge
 acceptance. All three demonstrated zero applied output on browser loss.
 The 014A results below are the historical baseline.
