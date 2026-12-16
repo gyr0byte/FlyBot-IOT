@@ -77,11 +77,13 @@ class Network:
         pre = np.concatenate(pre)
         order = np.argsort(pre, kind="stable")
         self.e_pre = pre[order].astype(np.int32)
-        self.e_post = np.concatenate(post)[order].astype(np.int32)
+        self.e_post = np.concatenate(post)[order].astype(np.intp, copy=False)
         self.e_w = np.concatenate(w)[order]
         self.e_plastic = np.concatenate(plastic)[order]
         self.e_proj = np.concatenate(proj_id)[order].astype(np.int16)
         self.indptr = np.searchsorted(self.e_pre, np.arange(self.n + 1)).astype(np.int64)
+        self._degrees = np.diff(self.indptr)
+        self._edge_offsets = np.arange(self.e_w.size)
         self.mod_pre = np.concatenate(mod_pre).astype(np.int32)    # direct DAN contacts (not membrane input)
         self.mod_post = np.concatenate(mod_post).astype(np.int32)
         self.mod_w = np.concatenate(mod_w)
@@ -308,37 +310,37 @@ class Network:
         elig, elig_decay, is_mod = self.elig, self.elig_decay, self.is_modulator
         elig_cap = self.elig_cap
         saturating = bool(np.isfinite(elig_cap).any())
+        spike_mask = np.empty(n, dtype=bool)
+        lif_mask = spike_mask[:L]
         s = self.spikes
         for t in range(n_steps):
             # 1. deliver last step's spikes (1 ms delay)
             i_syn *= decay
             if s.size:
                 starts = indptr[s]
-                lens = indptr[s + 1] - starts
+                lens = self._degrees[s]
                 total = int(lens.sum())
                 if total:
-                    idx = np.repeat(starts - (np.cumsum(lens) - lens), lens) + np.arange(total)
+                    # Each spiking row occurs once. Preserve CSR summation order,
+                    # including empty rows and multiple inputs to the same post.
+                    idx = (starts + lens - lens.cumsum()).repeat(lens)
+                    idx += self._edge_offsets[:total]
                     i_syn += np.bincount(e_post[idx], weights=e_w[idx], minlength=L)
             # 2. integrate LIF neurons (refractory ones are held at reset)
             v += k_m * (bias + i_syn - v)
             if noise is not None:
                 v += noise[t]
-            ref = refrac > 0
-            if ref.any():
-                v[ref] = reset[ref]
+            np.copyto(v, reset, where=refrac > 0)
             refrac -= 1
-            # 3. spikes
-            fired = np.flatnonzero(v >= thresh)
-            if any_sil and fired.size:
-                fired = fired[~sil[fired]]
-            if fired.size:
-                v[fired] = reset[fired]
-                refrac[fired] = t_ref[fired]
+            # 3. LIF then Poisson in global index order, with one scan.
+            np.greater_equal(v, thresh, out=lif_mask)
+            if any_sil:
+                lif_mask[sil[:L]] = False
+            np.copyto(v, reset, where=lif_mask)
+            np.copyto(refrac, t_ref, where=lif_mask)
             if P:
-                pf = np.flatnonzero(poisson_spikes[t]) + L
-                s = np.concatenate([fired, pf]) if pf.size else fired
-            else:
-                s = fired
+                spike_mask[L:] = poisson_spikes[t]
+            s = spike_mask.nonzero()[0]
             # 4. plasticity: eligibility traces, dopamine-gated depression
             if plastic:
                 elig *= elig_decay
