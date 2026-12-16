@@ -122,6 +122,31 @@ def test_modified_attempt_and_manifest_rejected(formal):
         imp.comparison(root)
 
 
+def test_formal_archive_requires_attempt_for_every_scheduled_unit(formal):
+    root, _, _ = formal
+    stopped = root / "units/nav-default-0-01-baseline/attempt-01"
+    # An interrupted attempt is evidence. A missing directory is not.
+    assert len(imp.comparison(root, archive_sha="a"*64).attempts) == 4
+    stopped.rmdir()
+    assert len(imp.comparison(root).attempts) == 3  # local snapshots may be partial
+    with pytest.raises(imp.ImportError, match="missing scheduled"):
+        imp.comparison(root, archive_sha="a"*64)
+
+
+@pytest.mark.parametrize("preview", [True, False])
+def test_archive_provenance_conflict(tmp_path, formal, preview):
+    root, _, _ = formal
+    path = tmp_path / "history.db"
+    original = imp.comparison(root, archive_sha="a"*64)
+    imp.ingest(path, original)
+    assert imp.ingest(path, original, preview)["duplicate_attempts"] == 4
+    for different in ("b"*64, None):
+        with pytest.raises(imp.ImportError, match="experiment identity conflict"):
+            imp.ingest(path, imp.comparison(root, archive_sha=different), preview)
+    with sqlite3.connect(path) as con:
+        assert con.execute("SELECT archive_sha256 FROM trial_runs").fetchall() == [("a"*64,)]
+
+
 def test_existing_db_migration_csv_export_and_retention(tmp_path):
     path = tmp_path / "legacy.db"
     with sqlite3.connect(path) as con:

@@ -260,17 +260,21 @@ def comparison(path, experiment=None, *, archive_sha=None, archive_name=None):
                 attempt = read_attempt(part, root, known[folder.name], n, smoke)
                 attempts.append(attempt)
                 completed = attempt.validity == "valid"
+    # Returned formal ZIPs represent the final export. Local snapshots can be partial.
+    if not smoke and archive_sha is not None:
+        require({a.unit["id"] for a in attempts} == set(known), "formal archive missing scheduled attempts")
     return Run(experiment, plan["mode"], archive_name or path.name, attempts, plan, digest(raw), archive_sha=archive_sha)
 
 
 def collect(con, run, dry_run):
     manifest = canonical(run.manifest) if run.manifest else None
     key = run.experiment
-    compare = (run.source_type, run.manifest_sha, run.source_sha)
+    compare = (run.source_type, run.manifest_sha, run.source_sha, run.archive_sha)
     tables = db.existing_tables(con)
     counts = dict(insert_attempts=0, insert_trials=0, duplicate_attempts=0, duplicate_trials=0,
                   valid=0, invalid=0, interrupted=0, unverified=0)
-    existing = con.execute("SELECT source_type, manifest_sha256, source_sha256 FROM trial_runs WHERE experiment=?",
+    existing = con.execute("SELECT source_type, manifest_sha256, source_sha256, archive_sha256 "
+                           "FROM trial_runs WHERE experiment=?",
                            (key,)).fetchone() if "trial_runs" in tables else None
     now = time.time()
     if existing:
