@@ -153,6 +153,26 @@ $db = 'D:\path\history.db'
 
 Use the original trusted transfer kit as the ZIP verifier. The importer verifies the archive in temporary storage and checks the approved formal manifest again. Use `--experiment` to name a commissioning directory. The default formal identity is `flywire-513c-v1`. Keep separate commissioning runs under distinct identities. Snapshot a stopped run before importing, since changed content under an existing identity is an integrity conflict. Repeat the same import to skip identical records. Exit 1 rejects a conflict or invalid input. Investigate the source before retrying. The importer keeps existing records. For invalid and interrupted attempts, circuit and controller identify the planned configuration. Legacy rows with reported timeout or message loss are invalid. Other legacy rows are labelled unverified.
 
+For a returned formal ZIP, start with an explicit, new private database path and run
+the ZIP command with `--dry-run` first. Check the archive fingerprint independently.
+Every scheduled unit must have an attempt directory. An interrupted attempt still
+counts as an attempt. Check validity and retry outcomes separately. Local directory
+snapshots may be partial. Check `unattempted_units_in_input` before interpreting them.
+
+The run identity check includes the archive SHA-256. Reuse the identical ZIP on
+repeat imports. Repacking it or switching between ZIP and directory under the same
+experiment ID causes a conflict. The importer validates input before writing and
+commits the run, attempts and trial rows together. Schema initialization can leave
+empty tables after a failed first import.
+
+Task 016B verified isolated import of the historical revision 10 export with the
+revision 11 logger, repeat ingestion, read-only API queries and SQLite backup and
+restore. Imported trials retain relative durations and have null recording timestamps.
+Query `/api/trials` with `source_type=formal`. Inspect `attempt_summary` and
+`attempts` even when no trial rows match. A phase filter requires a matching trial.
+Keep the original archive for weight snapshots, environment records and analysis.
+The [FlyWire publication restrictions](../analysis/flywire/README.md) still apply.
+
 The additive migration creates run, attempt and imported-trial tables on first write. Back up an existing database before opening it for migration. SQLite's backup API produces a consistent snapshot even in WAL mode:
 
 ```powershell

@@ -31,7 +31,7 @@ Testing below refers to recorded repository evidence. The Azure acceptance repor
 | 3 · Digital twin | Interactive and headless simulation, mirrored edge safety and lockstep implemented. Local unit and real-broker simulation tests are recorded in the [simulator README](../sim/README.md) and [firmware summary](firmware-summary.md). |
 | 4 · Baseline | Brain entry point, sensor-clocked control, stale-input handling and rule-based controller implemented. Unit tests and local MQTT simulator batches are documented in the [brain README](../brain/README.md). |
 | 5.1–5.12 · Neural controller | Designed circuit and LIF engine, receptor and antennal-lobe layers, steering, mushroom body and dopamine learning, hunger/fear, edge habituation, sleep, lesions, explanations and persistence implemented. Tests, simulation runs and an offline Brian2 comparison are documented in the [brain](../brain/README.md), [simulator](../sim/README.md) and [analysis](../analysis/README.md) READMEs. |
-| 5.13 · FlyWire | 5.13A structurally validated. 5.13B implements an opt-in hybrid. Task 016A reproduced the frozen Phase 5.13C analysis. SQLite ingestion remains pending. The default neural path uses designed connectivity. |
+| 5.13 · FlyWire | 5.13A structurally validated. 5.13B implements an opt-in hybrid. Tasks 016A and 016B verified the frozen Phase 5.13C analysis and isolated SQLite ingestion. The default neural path uses designed connectivity. |
 | 6 · Firmware | Task 013B.1 corrected the reproduced software actuator and command-lifecycle blockers from [Task 013A](firmware-readiness-audit.md#task-013b1-software-closure). The firmware builds for `esp32dev`. Physical acceptance and TLS commissioning remain pending. |
 | 7 · Robot integration | Pending physical bring-up and calibration. The [checklist](hardware-bringup.md) is the verification route for laptop MQTT, safety and initial trials. |
 | 8 · Logger and API | SQLite, reliability counters, retention, CSV export and FastAPI endpoints implemented. The offline trial importer validates simulator CSVs and Phase 5.13C artifacts, including returned ZIPs verified by the transfer kit. |
@@ -68,9 +68,21 @@ the execution host's checkout state, loaded runtime or seeds on failed attempts.
 Keep numerical findings and research artifacts private pending publication review
 under the [FlyWire handling policy](../analysis/flywire/README.md).
 
-The transfer verifier accepted the ZIP. The current offline importer accepted the
-verified directory as formal data in a dry run. Task 016B still needs to verify
-SQLite persistence, provenance and repeat imports on an isolated database.
+### Task 016B · Isolated SQLite verification
+
+The [offline importer](../brain/README.md#import-simulator-trials-offline) in the
+revision 11 application ingested the verified revision 10 ZIP as formal history
+in a dedicated private database. Independent checks matched the preserved trial
+fields, diagnostics, retry relationships and provenance to the archive. Behavioral
+non-arrivals remained in the trial data. Live telemetry tables stayed empty.
+
+Formal ZIP imports now require an attempt for each scheduled unit. A different
+archive fingerprint under an existing experiment identity causes a conflict.
+Synthetic failures confirmed transaction rollback and recovery. Repeating the
+import preserved all logical records. SQLite backup and restore passed integrity,
+foreign key and read-only history API checks, including filters and pagination.
+Imported records lack absolute trial timestamps. Keep the original archive for
+evidence outside the database. Browser acceptance remains open for Task 016C.
 
 ## Scientific results and limitations
 
@@ -195,4 +207,4 @@ validate revision 11 behavior or physical hardware.
    history compatibility. Keep external 8883 blocked until explicit commissioning approval.
 3. Verify on-target provisioning, certificate rejection, supervised time expiry,
    queue pressure, runtime heap and stack, GPIO, watchdog and worst-case motion timing.
-   Live Telegram, recovery rehearsal, Task 016B research ingestion and demo remain separate work.
+   Live Telegram, production recovery rehearsal, Task 016C dashboard review and demo remain separate work.
