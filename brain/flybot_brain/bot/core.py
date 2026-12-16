@@ -8,6 +8,7 @@ brain/state; publish cmd/mode (retained), reward (src "bot") and brain/sleep (sr
 """
 from __future__ import annotations
 
+import re
 import time
 from dataclasses import dataclass
 
@@ -27,7 +28,13 @@ STATE_MAX_S = 3
 
 def command(text: str) -> str:
     words = text.split()
-    return words[0].split("@")[0].lower() if words else ""
+    if not words:
+        return ""
+    name, separator, target = words[0].partition("@")
+    if separator and not re.fullmatch(r"[A-Za-z0-9_]+", target):
+        return ""
+    name = name.lower()
+    return "" if name in CONTROL and len(words) != 1 else name
 
 
 @dataclass

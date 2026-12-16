@@ -36,7 +36,7 @@ Testing below refers to recorded repository evidence. The Azure acceptance repor
 | 7 · Robot integration | Pending physical bring-up and calibration. The [checklist](hardware-bringup.md) is the verification route for laptop MQTT, safety and initial trials. |
 | 8 · Logger and API | SQLite, reliability counters, retention, CSV export and FastAPI endpoints implemented. The offline trial importer validates simulator CSVs and Phase 5.13C artifacts, including returned ZIPs verified by the transfer kit. |
 | 9 · Dashboard | Login, live views, charts, controls and history implemented. Historical typecheck, build and 45/45 integrated checks with headless Chromium are recorded in the [overnight summary](overnight-summary.md). The browser smoke covered about one minute of live operation. |
-| 10 · Telegram | Private-chat controls and alerts verified with FakeTelegram, the neural brain, the simulator and native Mosquitto. Real Telegram acceptance is pending. See the [setup and manual checks](../brain/README.md#telegram-bot-phase-10). |
+| 10 · Telegram | [Live private Telegram commissioning](telegram-commissioning.md) passed on 2026-12-16 with the neural brain, simulator and isolated native Mosquitto. Unauthorized and duplicate inputs were tested synthetically. |
 | 11 · Azure | [Task 012B closed](azure-commissioning.md). The cloud stack passed the reported security, digital-twin and SQLite recovery checks. The VM was deallocated and external MQTT remains blocked. |
 | 12 · Evaluation | Simulator experiment tooling, offline neural analysis and trial ingestion exist. Live trial recording, evaluation notebooks and physical trials remain pending. |
 | 13 · Hardening and demo | Local test and bring-up preparation exists. Azure SQLite backup and isolated recovery passed. Fresh-VM recovery, full soak, failure drills and demo rehearsal remain pending. |
@@ -237,4 +237,4 @@ validate revision 11 behavior or physical hardware.
    history compatibility. Keep external 8883 blocked until explicit commissioning approval.
 3. Verify on-target provisioning, certificate rejection, supervised time expiry,
    queue pressure, runtime heap and stack, GPIO, watchdog and worst-case motion timing.
-   Live Telegram and production recovery rehearsal remain separate work.
+   The [local Telegram smoke test](telegram-commissioning.md) subsequently passed. Production recovery rehearsal remains open.

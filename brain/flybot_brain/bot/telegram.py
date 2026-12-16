@@ -82,6 +82,13 @@ class HttpTelegram(TelegramAPI):
             return None
         return body
 
+    def username(self) -> str:
+        body = self._call("getMe", {}, 10)
+        user = body.get("result") if body else None
+        if not isinstance(user, dict) or user.get("is_bot") is not True or not isinstance(user.get("username"), str):
+            raise TelegramError("getMe failed")
+        return user["username"]
+
     def has_webhook(self) -> bool:
         body = self._call("getWebhookInfo", {}, 10)
         if not body or not isinstance(body.get("result"), dict) or "url" not in body["result"]:
@@ -105,7 +112,7 @@ class HttpTelegram(TelegramAPI):
             if (isinstance(chat, dict) and type(chat.get("id")) is int and isinstance(m.get("text"), str)
                     and chat.get("type") == "private" and type(m.get("date")) is int and not m.get("via_bot")
                     and not m.get("forward_origin") and isinstance(sender, dict) and sender.get("id") == chat["id"]
-                    and not sender.get("is_bot")):
+                    and type(sender.get("id")) is int and sender.get("is_bot") is False):
                 out.append(Update(u["update_id"], chat["id"], m["text"], m["date"], "private"))
             else:
                 out.append(Update(u["update_id"], 0, ""))       # still consume it

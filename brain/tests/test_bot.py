@@ -161,6 +161,23 @@ def test_help_unknown_and_bot_suffix():
     assert bot.on_text(ME, "/good@FlyBotBot")[1][0].msg["r"] == 1
 
 
+@pytest.mark.parametrize("text", ["/wake now", "/sleep\n/wake", "/bad@", "/good@@bot", "/wake@!"])
+def test_malformed_control_cannot_publish(text):
+    bot, _ = make()
+    prime(bot)
+    replies, pubs = bot.on_text(ME, text)
+    assert not pubs and "Unknown command" in replies[0].text
+
+
+def test_authenticated_username(monkeypatch):
+    tg = HttpTelegram("dummy")
+    monkeypatch.setattr(tg, "_call", lambda method, *_: {"result": {"username": method, "is_bot": True}})
+    assert tg.username() == "getMe"
+    monkeypatch.setattr(tg, "_call", lambda *_: {"result": {"username": "human"}})
+    with pytest.raises(TelegramError):
+        tg.username()
+
+
 def test_status_reports_state_hunger_fear_battery_uptime():
     bot, _ = make()
     assert "Robot: status unavailable" in bot.status_text()
@@ -401,8 +418,10 @@ def test_http_parser_requires_direct_private_messages(monkeypatch):
         {"update_id": 4, "message": {**private, "forward_origin": {"type": "user"}}},
         {"update_id": 5, "message": {**private, "via_bot": {"id": FRIEND}}},
         {"update_id": 6, "edited_message": private},
+        {"update_id": 7, "message": {**private, "from": {"id": ME}}},
+        {"update_id": 8, "message": {**private, "from": {"id": ME, "is_bot": True}}},
     ]})
     updates = tg.get_updates(None, 0)
     assert updates[0] == Update(1, ME, "/wake", 1001, "private")
-    assert [update.update_id for update in updates] == list(range(1, 7))
+    assert [update.update_id for update in updates] == list(range(1, 9))
     assert not any(update.text for update in updates[1:])
