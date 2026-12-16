@@ -8,6 +8,7 @@ export const runtime = "nodejs";
 export async function POST(req: NextRequest) {
   const session = authenticate(req);
   if (!session) return error(401, "login required");
+  if (process.env.FLYBOT_RESEARCH_ONLY === "1") return error(403, "read-only research session");
   if (!sameOrigin(req)) return error(403, "origin refused");
   if (req.headers.get("content-type")?.split(";")[0] !== "application/json") return error(415, "JSON required");
   const intent = await readBody(req).then((body) => parseIntent(JSON.parse(body))).catch(() => null);

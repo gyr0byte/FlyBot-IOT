@@ -82,7 +82,23 @@ Synthetic failures confirmed transaction rollback and recovery. Repeating the
 import preserved all logical records. SQLite backup and restore passed integrity,
 foreign key and read-only history API checks, including filters and pagination.
 Imported records lack absolute trial timestamps. Keep the original archive for
-evidence outside the database. Browser acceptance remains open for Task 016C.
+evidence outside the database.
+
+### Task 016C · Local research dashboard
+
+The authenticated Research page separates formal simulation summaries, paired
+learning results, frozen primary comparisons and execution reliability from live
+history. Trial and attempt pages support retry inspection. The isolated mode
+disables MQTT and command handling. See the [dashboard guide](../dashboard/README.md#research-history).
+
+A loopback production build and read-only API passed private Chromium acceptance,
+including narrow layouts, session checks, retry filters, missing analysis and
+simulated empty or malformed responses. Descriptions and matched tests reconciled
+with the verified private tables. Archive and snapshot hashes remained unchanged.
+The ordinary Live page rendered separately with MQTT credentials disabled.
+No new trials, broker integration, hardware tests or cloud deployment were performed.
+Hybrid runtime file identity, numerical publication and FlyWire redistribution
+clearance remain open. Historical absolute recording times are unavailable.
 
 ## Scientific results and limitations
 
@@ -207,4 +223,4 @@ validate revision 11 behavior or physical hardware.
    history compatibility. Keep external 8883 blocked until explicit commissioning approval.
 3. Verify on-target provisioning, certificate rejection, supervised time expiry,
    queue pressure, runtime heap and stack, GPIO, watchdog and worst-case motion timing.
-   Live Telegram, production recovery rehearsal, Task 016C dashboard review and demo remain separate work.
+   Live Telegram and production recovery rehearsal remain separate work.

@@ -55,3 +55,31 @@ brain\.venv\Scripts\python.exe -B dashboard\scripts\smoke_all.py --browser
 The orchestrator starts the existing brain, logger, real-time simulator and dashboard. It validates MQTT independently and tests the rendered panels, controls and history with headless Chromium. Focused tests cover rejected requests, stream and session lifecycle, credential exposure, manual timing at the simulator and expiry after browser loss. The standalone MQTT smoke client still uses the loopback WebSocket diagnostic listener.
 
 Run `brain\.venv\Scripts\python.exe -B dashboard\scripts\mqtt_reconnect_smoke.py` from the root to verify startup and recovery on an isolated loopback broker. This test uses ports 3107 and 31883.
+
+## Research history
+
+Open **Research** from Live or History. The formal selector lists up to 100 formal imports in name order.
+Overview separates execution attempts from accepted units. Navigation pools accepted trials for overall
+rates. Learning shows individual paired differences and phase counts. The explorer uses the existing
+history proxy with 20 rows per list per page. Select a unit to clear other filters and follow retries.
+Selecting another source leaves the formal analysis unchanged and searches that source separately.
+Use the keyboard to focus wide tables and scroll horizontally.
+
+### Isolated local demonstration
+
+Use a dedicated, already verified, single-experiment SQLite snapshot. Keep it and all evidence private.
+Check its hash and ensure there is no outstanding WAL content before and after use. Start only the logger
+read API as described in the brain README. Keep both servers on loopback on a trusted workstation.
+The logger API itself has no login. Do not expose its listener or put research records on a live host.
+
+Build normally. In the dashboard process set `FLYBOT_RESEARCH_ONLY=1`, supply a fresh local
+`DASHBOARD_PASSWORD` and independent random `DASHBOARD_SESSION_SECRET` as described above.
+Set `LOGGER_API_URL` to the loopback API origin and `DASHBOARD_ORIGIN` to the exact loopback browser
+origin. From dashboard run `node node_modules/next/dist/bin/next start -H 127.0.0.1 -p 3163`.
+This mode replaces Live with a signed-in landing page, disables MQTT configuration and refuses streams
+and commands. The session check on HEAD remains available. Stop both servers when finished.
+Keep these settings process-local. Ordinary operation retains the existing control role.
+
+The primary table always covers the complete frozen family. Pointwise intervals and Holm decisions answer
+different questions. A missing or mismatched private analysis disables that table. No dashboard filter
+recomputes inference. Simulation results cannot establish neural mechanisms or physical performance.

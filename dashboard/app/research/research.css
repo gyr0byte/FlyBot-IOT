@@ -1,0 +1,35 @@
+.research { max-width: 1240px; --muted: #b3c2d5; font-variant-numeric: tabular-nums; }
+.research .top nav, .research .filters, .views { display: flex; gap: 12px; flex-wrap: wrap; align-items: center; }
+.research .filters { margin: 18px 0; align-items: end; }
+.research .filters strong { padding-bottom: 7px; color: #70ddc2; }
+.research label { display: grid; gap: 4px; color: var(--muted); text-transform: capitalize; max-width: 100%; }
+.research input, .research select { max-width: 100%; min-width: 0; height: 40px; background: var(--bg); color: var(--text); border: 1px solid #708197; border-radius: 6px; padding: 6px; font: inherit; }
+.research input { width: 13rem; }
+.research .views { border-bottom: 1px solid var(--line); padding-bottom: 12px; margin-bottom: 16px; gap: 6px; }
+.research .views button { background: transparent; border-color: transparent; }
+.research .views button:hover { border-color: var(--accent); }
+.research .views [aria-pressed=true] { background: #20465c; color: #98ddff; }
+.research .stat { border-left: 0; padding: 14px; }
+.research .stat-value { font-size: 1.65rem; }
+.research .card { margin-bottom: 14px; padding: clamp(12px,2vw,24px); min-width: 0; }
+.research h2, .research h3 { margin: 0 0 12px; }
+.research h2 { font-size: 1.24rem; }
+.research p { color: var(--muted); max-width: 90ch; overflow-wrap: anywhere; }
+.research .scroll { overflow: auto; margin-bottom: 16px; }
+.research td, .research th { padding: 9px 8px; white-space: nowrap; }
+.research th { background: #121a23; color: #bcd0e5; }
+.research summary { color: var(--accent); cursor: pointer; padding: 6px; }
+.research :focus-visible { outline: 2px solid var(--warn); outline-offset: -2px; }
+.arrival { display: grid; grid-template-columns: 19rem 1fr 10rem; align-items: center; gap: 10px; padding: 5px 0; }
+.arrival:nth-child(3n+6) { margin-bottom: 12px; }
+.arrival b { text-align: right; }
+.track { background: #333f50; border-radius: 4px; overflow: hidden; }
+.track div { height: 13px; }
+.arms { display: grid; gap: 12px; grid-template-columns: repeat(auto-fit,minmax(min(100%,440px),1fr)); }
+.dots { position: relative; height: 100px; margin: 0 6px; background: linear-gradient(to right,#10171f 49.8%,#839ab3 50%,#10171f 50.2%); }
+.dots i { position: absolute; background: #6edbc2; width: 7px; height: 7px; margin-left: -3px; border-radius: 50%; }
+@media(max-width:800px) {
+  .arrival { grid-template-columns: 1fr auto; font-size: .9rem; }
+  .track { grid-column: 1/-1; grid-row: 2; }
+  .research .views button { padding: 8px; }
+}

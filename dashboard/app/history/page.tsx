@@ -35,7 +35,7 @@ export default function History() {
     <main className="page">
       <header className="top">
         <h1>FlyBot history</h1>
-        <nav><Link href="/">Live</Link>
+        <nav style={{ flexWrap: "wrap" }}><Link href="/research">Research</Link><Link href="/">Live</Link>
           <select value={minutes} onChange={(e) => setMinutes(Number(e.target.value))} aria-label="time window">
             {[15, 60, 240, 1440].map((m) => <option key={m} value={m}>last {m < 60 ? `${m} min` : `${m / 60} h`}</option>)}
           </select></nav>

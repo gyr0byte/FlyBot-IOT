@@ -30,6 +30,7 @@ export function env(key: string, fallback = ""): string {
 }
 
 export function mqttConfig() {
+  if (process.env.FLYBOT_RESEARCH_ONLY === "1") return { url: "", username: "", password: "", robotId: "" };
   const host = env("MQTT_HOST", "127.0.0.1").replace(/^localhost$/, "127.0.0.1");
   const useTls = env("MQTT_USE_TLS", "false") === "true";
   const port = useTls ? env("MQTT_TLS_PORT", "8883") : env("MQTT_PORT", "1883");

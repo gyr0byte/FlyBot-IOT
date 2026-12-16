@@ -3,7 +3,8 @@ import json
 
 from . import db
 
-FILTERS = ("experiment", "scenario", "controller", "circuit", "condition", "phase", "source_type", "validity")
+FILTERS = ("experiment", "scenario", "controller", "circuit", "condition", "phase",
+           "source_type", "validity", "outcome", "unit", "agent")
 OLD = """SELECT id,start_ts,end_ts,scenario,start_position,controller,outcome,notes,
     NULL AS experiment,NULL AS circuit,NULL AS condition,NULL AS phase,'recorded' AS source_type,
     'unverified' AS validity,NULL AS agent,NULL AS unit,NULL AS attempt,NULL AS trial,
@@ -53,11 +54,13 @@ def read_trials(con, limit, offset, filters):
             SELECT a.id,a.experiment,a.unit,a.attempt,a.validity,a.scenario,a.controller,a.circuit,a.agent,
                    a.condition,a.brain_seed,a.reason,r.source_type
             FROM trial_attempts a JOIN trial_runs r ON r.experiment=a.experiment) """
-        a_clause, a_args = where({k: v for k, v in filters.items() if k != "phase"})
-        if filters.get("phase") is not None:
+        a_clause, a_args = where({k: v for k, v in filters.items() if k not in ("phase", "outcome")})
+        trial_fields = [k for k in ("phase", "outcome") if filters.get(k) is not None]
+        if trial_fields:
+            tests = " AND ".join("t." + k + "=?" for k in trial_fields)
             a_clause += (" AND " if a_clause else " WHERE ") + (
-                "EXISTS (SELECT 1 FROM imported_trials t WHERE t.attempt_id=records.id AND t.phase=?)")
-            a_args.append(filters["phase"])
+                "EXISTS (SELECT 1 FROM imported_trials t WHERE t.attempt_id=records.id AND " + tests + ")")
+            a_args.extend(filters[k] for k in trial_fields)
         attempt_summary = dict(con.execute(attempts_cte + "SELECT validity, COUNT(*) FROM records" +
                                            a_clause + " GROUP BY validity", a_args))
         attempts = [dict(r) for r in con.execute(attempts_cte + "SELECT * FROM records" + a_clause +

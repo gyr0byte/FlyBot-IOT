@@ -4,7 +4,7 @@ import { env } from "../../../../lib/serverEnv";
 import { authenticate, error, NO_STORE } from "../../../../lib/request";
 
 export const dynamic = "force-dynamic";
-const ALLOWED = new Set(["health", "sensors", "events", "latency", "trials", "timeline", "reliability"]);
+const ALLOWED = new Set(["research", "health", "sensors", "events", "latency", "trials", "timeline", "reliability"]);
 
 export async function GET(req: NextRequest, ctx: { params: Promise<{ path: string[] }> }) {
   if (!authenticate(req)) return error(401, "login required");

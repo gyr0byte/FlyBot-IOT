@@ -12,6 +12,7 @@ export function HEAD(req: NextRequest) {
 export function GET(req: NextRequest) {
   const session = authenticate(req);
   if (!session) return error(401, "login required");
+  if (process.env.FLYBOT_RESEARCH_ONLY === "1") return error(403, "read-only research session");
   const body = hub.stream(session, req.signal);
   if (!body) return error(429, "too many telemetry connections");
   return new Response(body, { headers: {

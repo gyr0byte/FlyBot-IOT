@@ -1090,3 +1090,21 @@ From `brain\`: `.venv\Scripts\python -m pytest`. That runs 340 tests (201 brain,
   hysteresis, user sleep;
 - lesions and explanations (5.10); save and restore (5.11); the refractory convention (5.12);
 - the shared contract consistency tests.
+
+### Formal research queries
+
+Run `python -B -m flybot_brain.logger --db <verified-snapshot> api --host 127.0.0.1 --port 18163`
+with the brain environment and existing contract package. This opens SQLite read-only. Keep the database
+and server private. No writer or MQTT client is required. See the dashboard README for isolated mode.
+
+* `GET /api/research` lists formal imports and summarizes the first. Supply `experiment` for another listed
+  import. Only valid attempts enter descriptive metrics. The frozen protocol fixes time caps and the
+  arrival-only preference denominator. Learning observations group by controller, condition and agent.
+* `GET /api/trials` also supports exact `unit`, nonnegative integer `agent` and exact `outcome`.
+  Phase and outcome must match the same trial. Omit both to include attempts without trial records.
+* In the API process only, optionally set `RESEARCH_EXPERIMENT`, `RESEARCH_DB_SHA256` (file bytes),
+  `RESEARCH_ANALYSIS` (local JSON file) and `RESEARCH_ANALYSIS_SHA256`. Use lowercase hex digests from
+  independent private verification of that experiment, never from an untrusted request. The pins are a
+  trusted operator association. Changing the database or analysis requires fresh independent verification.
+  Use a quiescent snapshot with no writer. A nonempty WAL disables primary results. Only the approved
+  comparison fields are returned. No file selector is exposed to the browser.

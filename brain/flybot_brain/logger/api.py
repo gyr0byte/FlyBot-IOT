@@ -16,6 +16,7 @@ from pathlib import Path
 from fastapi import FastAPI, Query
 
 from . import db
+from .research import research
 from .trial_query import read_trials
 
 
@@ -99,13 +100,25 @@ def create_app(db_path: str | Path) -> FastAPI:
                 "tick_ms": _stats([r["tick_ms"] for r in brain]),
                 "lag_max": max([r["lag"] or 0 for r in brain], default=None)}
 
+    @app.get("/api/research")
+    def overview(experiment: str | None = Query(None, min_length=1, max_length=200)):
+        c = con()
+        try:
+            c.execute("BEGIN")
+            return research(c, db_path, experiment)
+        finally:
+            c.close()
+
     @app.get("/api/trials")
     def trials(limit: int = Query(500, ge=1, le=10000), offset: int = Query(0, ge=0),
                experiment: str | None = None, scenario: str | None = None, controller: str | None = None,
                circuit: str | None = None, condition: str | None = None, phase: str | None = None,
-               source_type: str | None = None, validity: str | None = None):
+               source_type: str | None = None, validity: str | None = None,
+               unit: str | None = Query(None, min_length=1, max_length=200),
+               agent: int | None = Query(None, ge=0, le=2**63-1), outcome: str | None = Query(None, min_length=1, max_length=64)):
         filters = dict(experiment=experiment, scenario=scenario, controller=controller, circuit=circuit,
-                       condition=condition, phase=phase, source_type=source_type, validity=validity)
+                       condition=condition, phase=phase, source_type=source_type, validity=validity,
+                       unit=unit, agent=agent, outcome=outcome)
         c = con()
         try:
             with c:

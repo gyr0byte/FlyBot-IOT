@@ -201,3 +201,47 @@ def test_interrupted_fragments_stay_in_fingerprint_without_fabricating_rows(form
     attempt = next(a for a in imp.comparison(root).attempts if a.validity == "interrupted")
     assert attempt.rows == [] and attempt.audits == []
     assert attempt.files["trials.csv"] == imp.digest(b"unterminated")
+
+
+def test_research_keeps_one_agent_per_accepted_unit(tmp_path, formal, monkeypatch):
+    from flybot_brain.logger.research import preference
+    assert preference(dict(lit=0, dark=0)) is None
+    assert preference(dict(lit=3, dark=1, timeout=4)) == .5
+    path = tmp_path / "history.db"
+    imp.ingest(path, imp.comparison(formal[0]))
+    api = TestClient(create_app(path))
+    monkeypatch.setenv("RESEARCH_ANALYSIS", str(path))
+    monkeypatch.setenv("RESEARCH_EXPERIMENT", imp.comparison(formal[0]).experiment)
+    monkeypatch.setenv("RESEARCH_DB_SHA256", imp.digest(path.read_bytes()))
+    data = api.get("/api/research").json()
+    assert data["primary"] is None and data["recovered"] == 1
+    assert data["attempted"] == 3 and data["attempts"] == 4
+    assert data["navigation"][0]["arrived"] == 1
+    assert data["learning"][0]["agents"] == [dict(index=1, pre=-1, post=-1, change=0)]
+    assert data["learning"][0]["totals"]["pre"]["dark"] == 8
+    assert api.get("/api/trials?agent=1&phase=post&outcome=reached").json()["attempt_summary"] == {"valid":1}
+    assert api.get("/api/trials?unit=learn-01-hybrid-control").json()["total"] == 32
+    for bad_index in (-1, 2**63):
+        assert api.get(f"/api/trials?agent={bad_index}").status_code == 422
+
+
+def test_research_analysis_binding(tmp_path, formal, monkeypatch):
+    from flybot_brain.logger.research import CONTRASTS
+    path = tmp_path / "history.db"
+    run = imp.comparison(formal[0])
+    imp.ingest(path, run)
+    api = TestClient(create_app(path))
+    analysis = tmp_path / "results.json"
+    test = dict(n=2, planned=2, ties=0, negative=1, positive=1, estimate=0, ci95=[-1, 1], p=1, p_holm=1)
+    analysis.write_text(json.dumps({"primary": dict.fromkeys(CONTRASTS, test)}))
+    monkeypatch.setenv("RESEARCH_ANALYSIS", str(analysis))
+    monkeypatch.setenv("RESEARCH_ANALYSIS_SHA256", imp.digest(analysis.read_bytes()))
+    monkeypatch.setenv("RESEARCH_DB_SHA256", imp.digest(path.read_bytes()))
+    monkeypatch.setenv("RESEARCH_EXPERIMENT", "other")
+    assert api.get("/api/research").json()["primary"] is None
+    monkeypatch.setenv("RESEARCH_EXPERIMENT", run.experiment)
+    assert len(api.get("/api/research").json()["primary"]) == len(CONTRASTS)
+    analysis.write_text("{}")
+    assert api.get("/api/research").json()["primary"] is None
+    monkeypatch.setenv("RESEARCH_ANALYSIS_SHA256", imp.digest(analysis.read_bytes()))
+    assert api.get("/api/research").json()["primary"] is None
