@@ -100,6 +100,20 @@ No new trials, broker integration, hardware tests or cloud deployment were perfo
 Hybrid runtime file identity, numerical publication and FlyWire redistribution
 clearance remain open. Historical absolute recording times are unavailable.
 
+### Task 016D · Scientific interpretation and publication review
+
+An independent calculation from archived trial records agreed with the frozen
+primary comparisons, including matched counts, intervals and adjusted tests.
+The private academic draft distinguishes planned comparisons from exploratory
+observations and documents validity limits, source credits and proposed studies.
+
+Local source data matched the approved fingerprints. Read restrictions prevented
+direct verification of the hybrid runtime files and structural export manifests.
+The original execution host remains unverified. The review assessed aggregate
+reporting separately from data and model redistribution. Publication still
+requires a rights decision for the proposed materials and owner approval.
+No new trials or physical tests were performed.
+
 ## Scientific results and limitations
 
 | Simulator scenario | Rule-based success | Final designed neural success |
