@@ -31,7 +31,7 @@ Testing below refers to recorded repository evidence. The Azure acceptance repor
 | 3 · Digital twin | Interactive and headless simulation, mirrored edge safety and lockstep implemented. Local unit and real-broker simulation tests are recorded in the [simulator README](../sim/README.md) and [firmware summary](firmware-summary.md). |
 | 4 · Baseline | Brain entry point, sensor-clocked control, stale-input handling and rule-based controller implemented. Unit tests and local MQTT simulator batches are documented in the [brain README](../brain/README.md). |
 | 5.1–5.12 · Neural controller | Designed circuit and LIF engine, receptor and antennal-lobe layers, steering, mushroom body and dopamine learning, hunger/fear, edge habituation, sleep, lesions, explanations and persistence implemented. Tests, simulation runs and an offline Brian2 comparison are documented in the [brain](../brain/README.md), [simulator](../sim/README.md) and [analysis](../analysis/README.md) READMEs. |
-| 5.13 · FlyWire | 5.13A structurally validated. 5.13B implements an opt-in hybrid. Formal-result ingestion and statistical analysis for Phase 5.13C remain pending. The default neural path uses designed connectivity. |
+| 5.13 · FlyWire | 5.13A structurally validated. 5.13B implements an opt-in hybrid. Task 016A reproduced the frozen Phase 5.13C analysis. SQLite ingestion remains pending. The default neural path uses designed connectivity. |
 | 6 · Firmware | Task 013B.1 corrected the reproduced software actuator and command-lifecycle blockers from [Task 013A](firmware-readiness-audit.md#task-013b1-software-closure). The firmware builds for `esp32dev`. Physical acceptance and TLS commissioning remain pending. |
 | 7 · Robot integration | Pending physical bring-up and calibration. The [checklist](hardware-bringup.md) is the verification route for laptop MQTT, safety and initial trials. |
 | 8 · Logger and API | SQLite, reliability counters, retention, CSV export and FastAPI endpoints implemented. The offline trial importer validates simulator CSVs and Phase 5.13C artifacts, including returned ZIPs verified by the transfer kit. |
@@ -46,6 +46,31 @@ Testing below refers to recorded repository evidence. The Azure acceptance repor
 - **5.13A structural evidence.** The [offline extractor and validation notes](../analysis/flywire/README.md) pin FlyWire 783 and annotation revision `a83b2776`. The independently verified right-side export contains 2,950 neurons, 25,159 directed pairs and 321,240 synapses at the inclusive five-synapse threshold. All functional signs remain unresolved. The ignored export records provenance and transmitter evidence. It remains local under conservative CC BY-NC 4.0 handling because Zenodo and FlyWire state different terms.
 - **5.13B opt-in runtime.** The [offline converter, policy and smoke results](../analysis/flywire/RUNTIME.md) cover a hybrid with 2,997 runtime neurons, 27,127 membrane edges and 682 plastic edges. The existing LIF engine ran the actual circuit at 5.72 ms p99 for 50 ms ticks on the laptop. Both targeted pulses, the dataset-specific snapshot fingerprint, and awake MQTT lockstep were verified. The reward mapping rests on one eligible anatomical KC pair. [`brain/config/flywire.yaml`](../brain/config/flywire.yaml) opts in to the local data, while [`brain/config/brain.yaml`](../brain/config/brain.yaml) continues to name the designed neural circuit.
 - **5.13C commissioning.** The [predeclared protocol](../analysis/flywire/EXPERIMENT_PROTOCOL.md) freezes configs, matched seeds, analysis and infrastructure retries for 1,350 navigation trials and 180 learning agents. The loopback MQTT smoke completed three navigation trials and 12 within-agent trials in 34 s, matching 1,669 of 1,669 waits with no timeouts, free run, stale replies, disconnects or reported loss. A second run reproduced all 15 trial results apart from wall-clock fields and all four weight files byte for byte. Both legacy configuration flags independently started a brain that logged the hybrid circuit. Local phase snapshots resolved the single reward-associated edge and 681 punishment-associated edges. The smoke is technical verification with shortened trials. Rare awake timeouts and full-run throughput remain unverified.
+
+### Task 016A · Formal Phase 5.13C verification
+
+The returned archive matched the operator's fingerprint before and after analysis.
+The inventory, checksums, attempt histories and trial records agreed with the
+[frozen protocol](../analysis/flywire/EXPERIMENT_PROTOCOL.md) and approved manifest.
+The revision 10 analyzer at `a7e844bbd96e6432d30c90ff30468b5875a09d34`
+reproduced the complete analysis byte for byte in a separate checkout. An independent
+calculation from trial records agreed on all primary comparisons. No trials were rerun.
+
+The analysis retained behavioral non-arrivals and excluded infrastructure failures
+under the original retry rule. Learning inference uses matched agents. Preference
+conditions on arrival, so interpretation also requires overall approach and separate
+lit and dark rates. Bootstrap intervals are pointwise. Decisions use Holm-adjusted
+exact tests. Nonsignificant comparisons do not establish equivalence.
+
+The approved reference confirms the expected hybrid fingerprints. Local runtime
+files were inaccessible for direct hashing. The archive cannot independently establish
+the execution host's checkout state, loaded runtime or seeds on failed attempts.
+Keep numerical findings and research artifacts private pending publication review
+under the [FlyWire handling policy](../analysis/flywire/README.md).
+
+The transfer verifier accepted the ZIP. The current offline importer accepted the
+verified directory as formal data in a dry run. Task 016B still needs to verify
+SQLite persistence, provenance and repeat imports on an isolated database.
 
 ## Scientific results and limitations
 
@@ -156,12 +181,9 @@ mode requests to the originating frame. Legacy movement fails closed. The [audit
 register](firmware-readiness-audit.md#task-013b3-engineering-verification) records
 the failing baseline, fixes, host tests, linked image and outstanding measurements.
 
-**Research boundary.** The operator returned `D:\FlyBot-Research\flybot-results.zip`
-with reported SHA-256 `385111d5038905fc76465a99a8cd33b1c1e4b224a5fcf46e50220245d443b30a`,
-6,930 trials and 1,530 experimental units. No archive access or verification in this
-task. Use a separate checkout of `a7e844bbd96e6432d30c90ff30468b5875a09d34` for
-future Phase 5.13C analysis. Never substitute this engineering simulator, firmware or
-regenerated engineering test vectors for the frozen source, inputs or results.
+**Research boundary.** Task 013B.3 changed the simulator and MQTT contract.
+Task 016A used the frozen revision 10 checkout separately. Its findings do not
+validate revision 11 behavior or physical hardware.
 
 ## Next work in dependency order
 
@@ -173,4 +195,4 @@ regenerated engineering test vectors for the frozen source, inputs or results.
    history compatibility. Keep external 8883 blocked until explicit commissioning approval.
 3. Verify on-target provisioning, certificate rejection, supervised time expiry,
    queue pressure, runtime heap and stack, GPIO, watchdog and worst-case motion timing.
-   Live Telegram, recovery rehearsal, research analysis and demo remain separate work.
+   Live Telegram, recovery rehearsal, Task 016B research ingestion and demo remain separate work.
