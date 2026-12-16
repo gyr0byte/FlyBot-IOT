@@ -85,6 +85,7 @@ def run_browser(base_env: dict, captured: list, errors: list, want: set) -> None
     if rep.get("screenshots"):
         print("screenshots:", ", ".join(str(WORK / s) for s in rep["screenshots"]))
 
+    (WORK / "controls.json").write_text(json.dumps(rep.get("controls", [])), encoding="utf-8")
     secure = subprocess.run(["node", "scripts/secure_smoke.ts"], cwd=ROOT / "dashboard", capture_output=True,
                             text=True, timeout=120, env=env)
     check("secure browser regression suite", secure.returncode == 0,
@@ -99,19 +100,31 @@ def run_browser(base_env: dict, captured: list, errors: list, want: set) -> None
     mover = verified["driveSender"]
     motion = [m for m in verified["motion"] if m["status"] == 202]
     received = [e for e in timeline if e["kind"] == "manual" and e["msg"]["src"] == mover]
-    latencies = [v["wall_ms"] - m["at"] for m, v in zip(motion, received)]
+    published = [m for n, m, _ in captured if n == "cmd/manual" and m.get("src") == mover]
+    (WORK / "trace.json").write_text(json.dumps({**verified, "published": published}), encoding="utf-8")
+    requests = {(m["src"], m["seq"]): m["at"] for m in motion}
+    accepted = {(e["msg"]["src"], e["msg"]["seq"]): e["wall_ms"] for e in received}
+    delivered = {(m["src"], m["seq"]) for m in published}
+    latencies = [accepted[key] - requests[key] for key in requests.keys() & accepted.keys()]
+    timing = (f"median {statistics.median(latencies):.1f} ms, max {max(latencies):.0f} ms"
+              if latencies else "no matches")
     interval = statistics.median(b["at"] - a["at"] for a, b in zip(motion, motion[1:]))
     check("manual entered simulator at 10 Hz with fixed 300 ms TTL and valid correlation",
-          len(received) == len(motion) and len(motion) >= 18 and 85 <= interval <= 115
+          requests.keys() == accepted.keys() == delivered and len(requests) == len(published) == len(motion)
+          and len(received) == len(motion) and len(motion) >= 18 and 85 <= interval <= 115
           and all(e["msg"]["bid"] == e["bid"] and e["msg"]["ttl"] == 300 and e["state"] == "manual" and
                   0 <= e["sensor_seq"] - e["msg"]["rs"] <= 5 for e in received)
           and all(0 <= ms < 225 for ms in latencies),
           f"{len(received)}/{len(motion)} received, median interval {interval:.0f} ms; "
-          f"browser dispatch to simulator receipt median {statistics.median(latencies):.1f} ms, max {max(latencies):.0f} ms")
+          f"browser dispatch to simulator receipt {timing}")
     ttl = [e for e in timeline if e["kind"] == "ttl" and e["msg"]["src"] == mover and e["wall_ms"] >= verified["lossAt"]]
+    executed = any(e["kind"] == "output" and e["msg"]["src"] == mover and e["allowed"]
+                   and e["output"] != [0, 0] for e in timeline)
     check("edge target became zero on TTL after browser closed without a zero command",
-          bool(ttl) and ttl[0]["target"] == [0, 0] and 0 <= ttl[0]["robot_ms"] - ttl[0]["expired_ms"] <= 20)
-    check("simulator received dashboard emergency stop", any(e["kind"] == "estop" for e in timeline))
+          executed and bool(ttl) and bool(received) and ttl[0]["msg"] == received[-1]["msg"]
+          and not ttl[0]["allowed"] and ttl[0]["output"] == [0, 0]
+          and ttl[0]["target"] == [0, 0] and 0 <= ttl[0]["robot_ms"] - ttl[0]["expired_ms"] <= 20)
+    check("simulator received dashboard emergency stop", any(e["kind"] == "estop" and e["mode"] == "estop" for e in timeline))
 
 def main() -> int:
     WORK.mkdir(parents=True, exist_ok=True)

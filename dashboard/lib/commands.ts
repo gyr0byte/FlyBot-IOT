@@ -52,6 +52,12 @@ export function validSensor(message: Json): message is Json & { bid: number; seq
   return conforms(sensors, message);
 }
 
+// A missing echo is valid telemetry, but cannot authorize a new drive command.
+// The edge still decides whether the reference survived any intervening transition.
+export function canDrive(mode: unknown, robot: Json | undefined, frame?: { bid: number; rangeValid: boolean }) {
+  return mode === "manual" && robot?.m === "manual" && !!frame?.rangeValid && robot.bid === frame.bid;
+}
+
 export interface Intent { tab: string; order: number; grant: string; topic: PublishTopic; fields: Json }
 const metadata = new Set(["v", "seq", "up", "src", "bid", "ttl", "rs"]);
 export function parseIntent(value: unknown): Intent | null {

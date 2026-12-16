@@ -12,6 +12,7 @@ const local = fs.readFileSync(path.resolve(import.meta.dirname, "..", ".env.loca
 const PASSWORD = process.env.DASHBOARD_PASSWORD ?? /^DASHBOARD_PASSWORD=(.*)$/m.exec(local)?.[1].trim() ?? "";
 const checks: Record<string, boolean | string> = {};
 const consoleErrors: string[] = [];
+const controls: object[] = [];
 
 async function statValue(page: Page, label: string): Promise<string> {
   return (await page.locator(".stat", { has: page.locator(".stat-label", { hasText: label }) }).locator(".stat-value")
@@ -35,6 +36,11 @@ async function main() {
   let refusedMovement = 0;
   page.on("console", (m) => { if (m.type() === "error") consoleErrors.push(m.text()); });
   page.on("response", (r) => {
+    if (new URL(r.url()).pathname === "/api/commands") {
+      const { topic, fields, order } = r.request().postDataJSON();
+      controls.push({ at: Date.now(), topic, mode: fields.m, order, status: r.status(),
+        src: r.headers()["x-flybot-src"], seq: r.headers()["x-flybot-seq"] });
+    }
     if (r.status() < 400) return;
     const route = new URL(r.url()).pathname;
     if (route === "/api/commands") {
@@ -150,7 +156,7 @@ async function main() {
   }
   checks["no unexpected console errors"] = consoleErrors.length === 0;
   await browser.close();
-  console.log(JSON.stringify({ src, checks, fps, consoleErrors, screenshots: ["dashboard-desktop.png", "dashboard-phone.png", "history-desktop.png"] }));
+  console.log(JSON.stringify({ src, controls, checks, fps, consoleErrors, screenshots: ["dashboard-desktop.png", "dashboard-phone.png", "history-desktop.png"] }));
 }
 
 main().catch((e) => { console.log(JSON.stringify({ error: String(e), checks })); process.exit(1); });

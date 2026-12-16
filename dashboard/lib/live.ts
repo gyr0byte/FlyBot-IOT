@@ -119,7 +119,8 @@ export class Live {
     }
     const manual = o.topic === "cmd/manual";
     const moving = manual && (o.msg.l !== 0 || o.msg.r !== 0);
-    if (moving && (this.movePending || !this.grant || this.mode !== "manual")) return false;
+    if (moving && (this.movePending || !this.grant || this.mode !== "manual" ||
+        typeof this.lastSensors?.d !== "number")) return false;
     const order = ++this.order;
     if (o.topic === "cmd/mode") {
       this.modeAfterStop = undefined;

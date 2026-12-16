@@ -13,6 +13,10 @@ export async function POST(req: NextRequest) {
   if (req.headers.get("content-type")?.split(";")[0] !== "application/json") return error(415, "JSON required");
   const intent = await readBody(req).then((body) => parseIntent(JSON.parse(body))).catch(() => null);
   if (!intent) return error(400, "invalid command");
-  const status = hub.command(session, intent, req.signal);
-  return status === 202 ? new Response(null, { status, headers: NO_STORE }) : error(status, "command refused");
+  const result = hub.command(session, intent, req.signal);
+  if (typeof result === "number") return error(result, "command refused");
+  // Publication identity only. HTTP acceptance cannot confirm delivery or motion.
+  return new Response(null, { status: 202, headers: {
+    ...NO_STORE, "X-FlyBot-Src": result.src, "X-FlyBot-Seq": String(result.seq),
+  } });
 }

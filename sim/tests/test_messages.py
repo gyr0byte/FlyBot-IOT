@@ -207,3 +207,42 @@ def test_robot_holds_still_during_odour_warmup_whatever_the_brain_says():
     assert sts[:2] == ["boot", "cloud"]
     assert "fallback_on" not in [m["e"] for m in published(link, "events")]
     assert sim.robot.path_length > 0.2                      # and it drives once out of boot
+
+
+def test_manual_requires_a_sensor_after_range_recovery_and_expires_at_output():
+    sim = Simulation(load_scenario("default"), FakeLink(C))
+    edge = sim.edge
+    edge.on_link(True, 0)
+    edge.set_odour_ready(True)
+    edge.on_mode(dict(src="dash-123abc", m="manual", seq=0, up=1), 1)
+    edge.on_distance(100, 100, 2)
+    edge.update(2)
+    assert edge.state == "manual"
+    sim.recent_sensors[1519] = 75950
+    edge.on_distance(None, 100, 75955)
+    edge.update(75955)
+    edge.on_distance(100, 100, 75960)
+    assert edge.command_context_since == 75960
+    sim.t_ms = 75985
+
+    def drive(seq, bid, rs):
+        msg = dict(v=3, src="dash-123abc", l=.5, r=.5, ttl=300, seq=seq,
+                   up=1000 + seq, bid=bid, rs=rs)
+        sim.handle(("msg", "cmd/manual", msg, False))
+
+    sim.recent_sensors.update({1518: 75960, 1520: 75970})
+    drive(6, sim.bid, 1519)
+    drive(7, sim.bid, 1518)
+    drive(8, sim.bid % 0xffffffff + 1, 1520)
+    assert sim.rejected_movement == 3 and edge.manual_cmd is None
+    assert edge.update(75985) == (0, 0)
+    drive(9, sim.bid, 1520)
+    assert edge.update(76000)[0] > 0
+    for t in range(76040, 76300, 40):
+        edge.on_distance(100, 100, t)
+        assert edge.update(t)[0] > 0
+    assert edge.update(76285) == (0, 0)
+    assert not edge._motion_allowed(76285)
+    sim.t_ms = 76500
+    drive(10, sim.bid, 1520)
+    assert sim.rejected_movement == 4

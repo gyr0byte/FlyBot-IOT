@@ -23,7 +23,7 @@ const browser = await chromium.launch();
 const context = await browser.newContext({ viewport: { width: 1200, height: 1000 } });
 const responseChecks: Promise<void>[] = [];
 let sockets = 0;
-const motion: { at: number; order: number; status: number }[] = [];
+const motion: { at: number; order: number; status: number; src: string; seq: number }[] = [];
 const motionResponses: Promise<void>[] = [];
 let driveSender: string | undefined;
 let lossAt = 0;
@@ -120,9 +120,13 @@ try {
     if (!req.url().endsWith("/api/commands")) return;
     const body = req.postDataJSON();
     if (body.topic !== "cmd/manual" || (!body.fields.l && !body.fields.r)) return;
-    const record = { at: Date.now(), order: body.order, status: 0 };
+    const record = { at: Date.now(), order: body.order, status: 0, src: "", seq: -1 };
     motion.push(record);
-    motionResponses.push(req.response().then((response) => { record.status = response?.status() ?? 0; },
+    motionResponses.push(req.response().then((response) => {
+      record.status = response?.status() ?? 0;
+      record.src = response?.headers()["x-flybot-src"] ?? "";
+      record.seq = Number(response?.headers()["x-flybot-seq"] ?? -1);
+    },
       () => { /* leaving the page can cancel the pending request */ }));
   });
   await two.bringToFront();
@@ -135,6 +139,8 @@ try {
   await two.waitForTimeout(2150);
   await two.evaluate(() => { window.flybotStopRequests = true; });
   await Promise.all(motionResponses);
+  assert.ok(motion.every((m) => m.status !== 202 ||
+    m.src === driveSender && Number.isSafeInteger(m.seq) && m.seq >= 0));
   assert.ok(motion.filter((m) => m.status === 202).length >= 18,
     "sustained driving fell below 18 accepted samples, statuses " + motion.map((m) => m.status).join(","));
   lossAt = Date.now();

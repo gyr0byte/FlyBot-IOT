@@ -1,7 +1,7 @@
 import { strict as assert } from "node:assert";
 import { randomBytes } from "node:crypto";
 import { test } from "node:test";
-import { parseIntent, validCommand, validSensor } from "../lib/commands.ts";
+import { canDrive, parseIntent, validCommand, validSensor } from "../lib/commands.ts";
 import { Outbox } from "../lib/contract.ts";
 import { activeSession, makeSession, revoke, sessionCurrent, SESSION_HOURS } from "../lib/session.ts";
 
@@ -22,6 +22,17 @@ test("only complete sensor frames can supply movement metadata", () => {
   for (const bad of [{ bid: 0 }, { bid: 1.5 }, { seq: -1 }, { up: Infinity }, { extra: 2 }, { d: 999 }])
     assert.equal(validSensor({ ...frame, ...bad }), false);
   assert.equal(validSensor({ seq: 1, bid: 1 }), false);
+});
+
+test("manual demand needs matching modes, boot and a valid range even on a recent sensor", () => {
+  const robot = { m: "manual", bid: 7 };
+  const frame = { bid: 7, rangeValid: true };
+  assert.ok(canDrive("manual", robot, frame));
+  assert.ok(!canDrive("manual", robot, { ...frame, rangeValid: false }));
+  assert.ok(!canDrive("manual", robot, { ...frame, bid: 8 }));
+  assert.ok(!canDrive("manual", robot, undefined));
+  assert.ok(!canDrive("auto", robot, frame));
+  assert.ok(!canDrive("manual", { ...robot, m: "estop" }, frame));
 });
 
 test("each command is checked against revision 11 schemas", () => {

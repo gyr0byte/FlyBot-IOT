@@ -2,7 +2,7 @@ import "server-only";
 import { randomBytes } from "node:crypto";
 import mqtt, { type MqttClient } from "mqtt";
 import { type Json, type Outgoing, nameOf, topic, PUBLISH, SUBSCRIBE } from "./contract";
-import { type Intent, object, validStatus, validSensor, validCommand } from "./commands";
+import { type Intent, canDrive, object, validStatus, validSensor, validCommand } from "./commands";
 import { mqttConfig } from "./serverEnv";
 import { type Session, sessionCurrent } from "./session";
 
@@ -25,7 +25,7 @@ class Hub {
   private clock: ReturnType<typeof setInterval> | undefined;
   private counter = randomBytes(3).readUIntBE(0, 3);
   private owner: Tab | null = null;
-  private sensor: { seq: number; bid: number; up: number; at: number } | undefined;
+  private sensor: { seq: number; bid: number; up: number; rangeValid: boolean; at: number } | undefined;
   private mode: unknown;
   private grantAfter = 0;
   private pendingMode?: { src: string; seq: number };
@@ -102,7 +102,7 @@ class Hub {
           this.fence();
         } else if (prior && (msg.up < prior.up || ((msg.seq - prior.seq) >>> 0) >= 0x80000000 ||
                    msg.seq === prior.seq)) return;
-        this.sensor = { seq: msg.seq, bid: msg.bid, up: msg.up, at: performance.now() };
+        this.sensor = { seq: msg.seq, bid: msg.bid, up: msg.up, rangeValid: msg.d !== null, at: performance.now() };
       }
       if (name === "cmd/mode") {
         if (!validCommand("cmd/mode", msg)) {
@@ -202,7 +202,7 @@ class Hub {
     }, { highWaterMark: 128 * 1024, size: (chunk) => chunk.byteLength });
   }
 
-  command(session: Session, intent: Intent, signal: AbortSignal): number {
+  command(session: Session, intent: Intent, signal: AbortSignal): number | { src: string; seq: number } {
     if (!sessionCurrent(session)) return 401;
     const tab = this.tabs.get(intent.tab);
     if (!tab || tab.session !== session || signal.aborted) return 409;
@@ -227,7 +227,7 @@ class Hub {
     }
     if (manual && !stop) {
       const robot = this.snapshots.get("status")?.msg;
-      if (this.mode !== "manual" || robot?.m !== "manual" || robot.bid !== frame?.bid ||
+      if (!canDrive(this.mode, robot, frame) ||
           this.owner && this.owner !== tab && now - this.owner.lastMove < MANUAL_TTL) return 409;
       tab.moveTokens = Math.min(2, tab.moveTokens + (now - tab.refillAt) * 0.012);
       tab.refillAt = now;
@@ -257,7 +257,7 @@ class Hub {
     tab.seq[kind] = (seq + 1) >>> 0;
     this.publish(client, { topic: kind, msg, qos: spec.qos, retain: spec.retain });
     if (stop) this.grantAfter = now + 75;
-    return 202;
+    return { src: tab.src, seq };
   }
 
   private publish(client: MqttClient, command: Outgoing) {
