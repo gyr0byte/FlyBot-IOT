@@ -110,6 +110,10 @@ The operator verified retained e-stop before deallocation. Automatic service rec
 
 ### Task 013B.3 coordinated release and rollback
 
+For the next maintenance window use the [Task 014A dependency review,
+rehearsal and ordered procedure](release-readiness.md). Keep the existing
+deployment isolated until the host and timing gates there are addressed.
+
 The recorded release `64012dafd5bf16c8898f434661cddb9a93edbff9` speaks revision 10.
 Keep the VM deallocated, external TCP 8883 blocked and the motor supply physically
 isolated. The following procedure requires a separately authorized maintenance window.

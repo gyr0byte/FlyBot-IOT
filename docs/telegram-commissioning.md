@@ -66,10 +66,42 @@ remaining workers and broker. Ctrl+C also unwinds the launcher. A new run
 starts a new simulation without prior retained state. Never use this launcher
 to resume or control a physical robot.
 
-For later Azure work use one systemd-managed poller, restricted service
-credentials, outbound Telegram HTTPS, synchronized time, local MQTT with
-separate roles, and a tested restart and outage procedure. Validate production
-transport, hardware safety and physical stop independently before commissioning.
+## Production handoff
+
+Use the existing [brain unit](../infra/azure/systemd/flybot-brain.service).
+Its single process owns the logger and optional bot threads. Systemd prevents a
+second instance of this unit. Exclusivity across hosts requires an operator handoff.
+
+1. Keep both Telegram keys absent through release recovery. With the robot
+   disconnected, verify retained E-STOP and a healthy revision 11 brain first.
+   In a separately authorized live session stop local, standalone, old VM and
+   scheduled pollers. Disable their restart paths. Verify ownership of the token,
+   no webhook, and the intended private chat through a trusted channel. If
+   exclusivity is uncertain, revoke and replace the token before proceeding.
+2. Confirm synchronized UTC, working DNS, trusted system CAs and outbound
+   HTTPS to `api.telegram.org` on 443. No inbound Telegram port is required.
+   Confirm the separate `bot` account in passwd-local and the generated ACL.
+   The bot reads events, status, brain/status, brain/state and cmd/mode.
+   It can write only reward, brain/sleep and cmd/mode. Only E-STOP is
+   available from chat for mode control. Keep release on the dashboard.
+3. Stop flybot-brain during the maintenance window. Use a protected root
+   editor with backups and swap disabled on `/etc/flybot/brain.env` (root:root,
+   0600). Set both keys in the [template](../infra/azure/templates/brain.env.example)
+   with bare values and one positive private chat ID. Never put values in unit
+   text, arguments, shell history, URLs in logs, dashboard settings or evidence.
+   Systemd loads a private copy at startup via `LoadCredential` and
+   `FLYBOT_ENV_FILE`. The brain process can read it. Restrict host and backup access.
+4. Start flybot-brain. Check sanitized startup logs for one authorized chat,
+   no conflict and no broker failures. Test private status, rejection of an
+   unauthorized chat, stale controls and outage recovery with a synthetic twin
+   only. Controls older than 15 seconds or over five seconds in the future
+   must fail closed. Confirm brain ticks and logging continue through bot failure.
+   Recheck retained E-STOP after restart. An active unit alone cannot prove polling.
+5. On conflict, exposure or unexpected activity, stop the brain with hardware
+   isolated, remove both keys, restart and verify brain, logger and stop state.
+   Resolve other pollers or webhook ownership before re-enabling. Rotate exposed
+   credentials at the issuer and in the protected file. Never run two consumers
+   during rollback.
 
 ## Evidence from 16 December 2026
 

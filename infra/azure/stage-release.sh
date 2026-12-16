@@ -9,8 +9,8 @@ fi
 [[ $(uname -s) == Linux && $(uname -m) == x86_64 ]]
 commit=$(git rev-parse --verify "$1^{commit}")
 release="/opt/flybot/releases/$commit"
-node_dir=/opt/flybot/runtimes/node-v24.23.0-linux-x64
-[[ $("$node_dir/bin/node" --version) == v24.23.0 ]]
+node_dir=/opt/flybot/runtimes/node-v24.24.0-linux-x64
+[[ $("$node_dir/bin/node" --version) == v24.24.0 ]]
 python3.12 -B -c 'import sys; assert sys.version_info[:2] == (3, 12)'
 
 # Refuse to replace an existing release, including a partial build.

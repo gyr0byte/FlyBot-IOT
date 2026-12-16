@@ -227,13 +227,30 @@ the failing baseline, fixes, host tests, linked image and outstanding measuremen
 Task 016A used the frozen revision 10 checkout separately. Its findings do not
 validate revision 11 behavior or physical hardware.
 
+## Task 014A · Offline production readiness (2026-12-16)
+
+The [dependency review and upgrade procedure](release-readiness.md) covers
+the signed revision 10 baseline and revision 11 rehearsal. Updated the
+deployment runtime to Node 24.24.0 with verified Linux digest. The clean
+Windows archive build, designed controller, synthetic SQLite and snapshot
+restore, retained v2 to v3 E-STOP and reverse recovery passed. Broker suites
+passed 182 infrastructure, 486 brain and 375 simulator checks, with contract
+coverage shared across the latter two. The [Telegram handoff](telegram-commissioning.md#production-handoff)
+retains one embedded poller. This rehearsal used fake Telegram transport.
+
+**Release acceptance remains open.** Three of five standalone synthetic
+timing runs exceeded the unchanged 10 ms p95 limit. Both unmodified browser
+runs missed manual commands at the simulator. No production host, Telegram
+service, physical board or frozen research evidence was used.
+
 ## Next work in dependency order
 
 1. Obtain separate Task 013C approval. Complete unpowered inspection and independent
    isolation, then follow the [staged checks](firmware-readiness-audit.md#staged-acceptance-plan).
    Motor power remains disconnected until separately cleared.
-2. Complete dependency review and the [coordinated upgrade](azure-commissioning.md#task-013b3-coordinated-release-and-rollback)
-   during a separately approved VM session. Verify recovery, E-STOP, snapshot and
+2. Resolve timing and browser regressions. Verify installed packages and rehearse
+   the [coordinated upgrade](release-readiness.md) during a separately approved
+   VM session. Verify recovery, E-STOP, snapshot and
    history compatibility. Keep external 8883 blocked until explicit commissioning approval.
 3. Verify on-target provisioning, certificate rejection, supervised time expiry,
    queue pressure, runtime heap and stack, GPIO, watchdog and worst-case motion timing.

@@ -4,6 +4,9 @@ Task 012B commissioned the [production release and recovery checks](../../docs/a
 on Ubuntu Server 24.04 LTS x86-64. The operator left the VM deallocated and external
 MQTT blocked. Use this runbook for an approved restart, maintenance or repeat deployment.
 
+**Existing revision 10 host** — follow the [coordinated upgrade](../../docs/release-readiness.md)
+before any activation, resume or rollback. A pointer switch alone cannot migrate retained mode.
+
 The brain uses the designed neural circuit and embeds the SQLite writer and the optional
 Telegram poller. A separate FastAPI service reads SQLite on loopback. One Next.js process
 proxies history and serves authenticated control and SSE through Caddy. Mosquitto serves
@@ -108,8 +111,8 @@ sudo ufw allow 443/tcp
 ## Install prerequisites and create the layout
 
 Use the Ubuntu Noble repositories for Python **3.12.x**, Mosquitto **2.0.x** and Caddy **2.x**
-with the distribution's security updates. Pin Node to **24.23.0 LTS**, verified against the
-published SHA256. Review security updates for the pinned Node patch before 012B and update
+with the distribution's security updates. Pin Node to **24.24.0 LTS**, verified against the
+published SHA256. Review security updates for the pinned Node patch before staging and update
 the pin and checksum together if approved. The Python requirements are pinned in
 brain/requirements.txt. Next.js is installed with npm ci and the committed lockfile. The release
 builder requires binary Python wheels for Linux x86-64, including NumPy, PyYAML, rpds-py and
@@ -117,7 +120,7 @@ pydantic-core. The npm lock includes the GNU Linux x64 SWC binary. The build use
 glibc and SQLite. It does not require PlatformIO, Arduino, Playwright browsers, pygame,
 the analysis venv or a C++ compiler for application runtime. Recheck Linux wheel availability
 on the target before enabling the services.
-[Node v24.23.0 release and checksum](https://nodejs.org/en/blog/release/v24.23.0)
+[Node v24.24.0 release and checksum](https://nodejs.org/en/blog/release/v24.24.0)
 
 The Windows broker launchers and password generator use Windows executable names, drive
 paths and a local WebSocket listener. On Ubuntu use the distro units, mosquitto_passwd,
@@ -237,7 +240,7 @@ password manager. Store it only in the protected dashboard.env. Plan to change t
 secret whenever sessions must be invalidated. Stop all other Telegram pollers before adding
 an optional token and authorized private chat to brain.env. The embedded poller uses
 outbound HTTPS and its own broker role. Leave both Telegram settings unset until credentials
-are available. [Telegram setup](../../brain/README.md#telegram-bot-phase-10)
+are available. Follow the [production handoff](../../docs/telegram-commissioning.md#production-handoff).
 
 For rotation, stop the dashboard, change its account in passwd-local interactively, edit
 dashboard.env with the same new value, and reapply the file protections. Reload Mosquitto
