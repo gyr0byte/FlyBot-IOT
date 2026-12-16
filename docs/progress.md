@@ -238,17 +238,31 @@ passed 182 infrastructure, 486 brain and 375 simulator checks, with contract
 coverage shared across the latter two. The [Telegram handoff](telegram-commissioning.md#production-handoff)
 retains one embedded poller. This rehearsal used fake Telegram transport.
 
-**Release acceptance remains open.** Three of five standalone synthetic
+**At 014A close**, three of five standalone synthetic
 timing runs exceeded the unchanged 10 ms p95 limit. Both unmodified browser
 runs missed manual commands at the simulator. No production host, Telegram
 service, physical board or frozen research evidence was used.
+
+## Task 014B · Neural timing and manual control (2026-12-16)
+
+[Local evidence and limits](release-readiness.md#task-014b-local-acceptance)
+cover the original and optimized NumPy engine, matched controller outputs,
+revision 11 traces and archive rehearsal. Five of five fresh timing runs
+passed locally. The dashboard now inhibits movement on missing range and
+the smoke checks server publication identities and actual edge output.
+Restarted browser scores were 56/56, 56/56 and 55/56. All three proved
+zero target and output at expiry. In run three, range loss after a valid
+sensor invalidated one command before arrival. Correct rejection leaves
+the strict browser gate open. The historical unexpected mode 409s lack
+server-side cause records. Deployment remains blocked.
 
 ## Next work in dependency order
 
 1. Obtain separate Task 013C approval. Complete unpowered inspection and independent
    isolation, then follow the [staged checks](firmware-readiness-audit.md#staged-acceptance-plan).
    Motor power remains disconnected until separately cleared.
-2. Resolve timing and browser regressions. Verify installed packages and rehearse
+2. Resolve the remaining browser gate without bypassing edge rejection.
+   Qualify timing on the target, verify installed packages and rehearse
    the [coordinated upgrade](release-readiness.md) during a separately approved
    VM session. Verify recovery, E-STOP, snapshot and
    history compatibility. Keep external 8883 blocked until explicit commissioning approval.

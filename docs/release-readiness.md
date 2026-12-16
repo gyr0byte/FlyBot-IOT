@@ -1,4 +1,4 @@
-# Task 014A · Revision 11 release readiness
+# Revision 11 release readiness
 
 **16 December 2026 · Local rehearsal only.** The last commissioned Azure
 release is revision 10, `64012dafd5bf16c8898f434661cddb9a93edbff9`.
@@ -6,7 +6,130 @@ The [commissioning record](azure-commissioning.md) remains historical.
 Keep the VM deallocated pending a separately authorized maintenance session.
 No physical acceptance or public MQTT access is authorized by this review.
 
-## Dependency decisions
+## Task 014B local acceptance
+
+**Partial. Keep deployment blocked.** The standalone timing gate passed on
+Windows. The third of three restarted browser runs missed one required edge
+acceptance. All three demonstrated zero applied output on browser loss.
+The 014A results below are the historical baseline.
+
+### Neural execution
+
+Same pytest node and synthetic workload as in 014A. Five serial, fresh
+processes per version. A pytest observer saved the 200 wall samples only
+after each timed loop. All samples retained. Warm-up, thresholds and seed unchanged.
+
+| Process | Original median / p95 ms | Optimized median / p95 ms |
+| --- | --- | --- |
+| 1 | 4.63 / **10.48** | 4.36 / 7.99 |
+| 2 | 8.70 / 9.03 | 3.74 / 3.97 |
+| 3 | 4.41 / 8.65 | 3.73 / 4.29 |
+| 4 | 7.14 / 9.17 | 3.50 / 3.87 |
+| 5 | 6.38 / 9.09 | 3.81 / 4.17 |
+
+Windows 11 build 26300, i7-8750H (6 cores, 12 logical), 8 GB, Balanced
+(5–100% processor settings), CPython 3.12.10, NumPy 2.5.5, pytest 9.2.0.
+Host load snapshots were 34% and 20% with about 1.9 and 1.5 GiB free.
+No BLAS thread overrides observed. The loop uses one Python thread with NumPy array
+operations, without matrix products. The reported 2.20 GHz cannot resolve
+turbo or throttling. Two optimized samples reached 10 ms or more (maximum
+10.69 ms). The local percentile pass gives no hard deadline guarantee.
+Repeat on the Azure host under representative load before qualification.
+
+In a separate instrumented original run, 200 ticks consumed 1,828 ms of
+thread CPU in 1,828 ms elapsed. Across 5,000 profiled steps, CSR bounds,
+index expansion and delivery consumed about 608 ms, reset and spike handling
+392 ms and integration 112 ms. Profiling adds overhead and coincided with
+other local work. CPU accounting, frequency and contention cannot isolate
+the source of every outlier. The engine now caches row lengths and offsets,
+uses native indices for bincount, resets by masked copy and scans a combined
+spike mask. It preserves CSR accumulation order, floating point operations,
+refractory timing, random draws and the learning rule. The fixture trades
+313,152 extra persistent bytes for fewer temporary arrays. A ten-tick
+tracemalloc sample peaked at 174,950 bytes before and 153,958 after.
+
+Alternating execution order on identical inputs gave median / p95 of
+5.80 / 11.22 ms before and 4.40 / 8.24 ms after. Counts, RNG state, voltage,
+current, refractory, spike, eligibility, raw and stable plasticity and
+effective weight arrays matched after warm-up and every measured tick
+(array bytes compared exactly). All 900 designed-controller decisions and
+state comparisons matched across seeds 1, 17 and 73 with reward and
+punishment pulses. This used synthetic and designed inputs only.
+
+### Control lifecycle
+
+Two instrumented baseline runs scored 55/56 and 56/56. The first delivered
+22/22 movements but accepted 21. Sequence 5 echoed a null distance at
+86,450 ms. Range recovery at 86,480 invalidated that frame before arrival at
+86,485. Copies of 014A SQLite data including WAL also show a null distance
+at 75,950 before recovery at 75,960 and rejection at 75,985. Two gaps from
+014A's first run referenced null range, while two in its second run referenced
+numeric range. The latter lack edge arrival evidence. In the old expiry gap,
+range was missing at 77,650 and context had changed at 77,680, before the
+last command's nominal 77,790 deadline. Earlier revocation can remove the
+command from the old probe. That trace cannot establish the applied output.
+
+The browser now skips nonzero demand on missing distance. The authenticated
+server also checks the latest validated frame before publishing movement.
+Stop and E-STOP remain independent of range. HTTP 202 reports the server's
+per-topic sender and sequence in response headers. The smoke joins those
+identities to independent MQTT observations and edge acceptance instead of
+pairing by position. Mode is retained QoS 1. Diagnostic publish callbacks
+confirmed broker acknowledgements. Manual is QoS 0 and has no PUBACK.
+The probe records receipt, context, acceptance, changes in applied output,
+revocation and expiry at the actual physics step. No retries were added.
+
+The 014A browser logs and copied database identify a missing initial Manual
+in run two and a missing first Auto in the diagnostic. Neither stored the
+server refusal branch. New diagnostics traced intentional post-E-STOP
+mode 409s to the cleared sensor reference, and some movement 409s to
+missing or expired grants. A controlled mode request with an expired grant
+and a fresh sensor returned 409. A fresh grant succeeded. The historical
+unexpected mode 409s remain unattributed. All twelve mode clicks across
+the three final runs returned 202. Preserve the 225 ms grant, 250 ms sensor
+limit, mode confirmation, ownership, ordering and session checks.
+
+| Restart | Checks | HTTP 202 / broker / arrival / accepted | Median interval | Matched median / max latency | Zero output after close |
+| --- | --- | --- | --- | --- | --- |
+| 1 | 56/56 | 21 / 21 / 21 / 21 | 98 ms | 7 / 14 ms | 246 ms |
+| 2 | 56/56 | 21 / 21 / 21 / 21 | 100 ms | 7 / 9 ms | 239 ms |
+| 3 | 55/56 | 21 / 21 / 21 / 20 | 96 ms | 7 / 9 ms | 254 ms |
+
+All runs used the default scenario and restarted broker and application
+processes. The last movement went from applied reverse demand to zero target,
+zero output and false authorization exactly 300 robot ms after acceptance
+without a browser stop. The table uses wall time from the close request.
+In run three, sequence 4 used frame 1409 (61.5 cm at 70,450 ms). Echo
+loss revoked motion at 70,480. Arrival at 70,485 preceded the first null
+telemetry at 70,500. Recovery at 70,520 required a new frame. Sequence 5
+used 70,550 and was accepted. The edge correctly denied sequence 4.
+Revision 11 cannot expose an intervening local transition before telemetry
+arrives. Keep the full acceptance assertion and safety denial. Any change
+to the contract or acceptance methodology requires separate approval.
+
+### Local regression and packaging
+
+182 ACL and 486 brain tests passed, including shared contract, neural,
+logger and fake Telegram with real loopback MQTT. Simulator initially
+passed 374 with two tests skipped due to retained E-STOP. A separate empty
+persistence directory preserved that stop and allowed all 376 tests to pass,
+including five broker tests and shared contract. Coverage includes exact
+context boundaries, wrong boot, stale references, retained mode, mode
+switches, E-STOP, fresh demand after release, TTL and watchdog. Five dashboard
+command tests, typecheck, build and isolated reconnect passed. Offline
+commands returned 503 and reconnect showed no replay. No firmware, SDK,
+build flags or toolchain changed. The existing linked TLS evidence and
+physical commissioning limitations still apply.
+
+The signed code archive at `36a9bee` contained 89 files. A fresh Windows
+venv installed 31 binary pins, passed pip check, loaded 15 schemas and
+initialized the designed controller. The archive broker check passed on
+loopback. Node 24.24.0 and npm 11.21.3 passed offline clean install,
+dependency tree validation, typecheck and production build. Linux staging,
+target performance, installed security updates, retained-stop migration,
+recovery and physical commissioning remain separately gated.
+
+## Task 014A dependency decisions
 
 | Surface | Review and deployment decision |
 | --- | --- |
@@ -30,7 +153,7 @@ Registry results cover known reports at check time. They cannot establish host
 patch status or the absence of vulnerabilities. No installed VM inventory was
 available. Block exposure on unresolved applicable findings.
 
-## Windows rehearsal
+## Task 014A Windows rehearsal
 
 Verified SSH signatures on the commissioned commit and `788a384`. The
 [archive procedure](../infra/azure/README.md#rehearse-packaging-before-provisioning)
@@ -90,7 +213,7 @@ an insufficient explanation. Compute cost, clock speed and contention remain
 possible. Profile on a controlled host and repeat on the target before
 claiming timing headroom. No engine, learning rule or threshold changed.
 
-### Browser acceptance is blocked
+### Task 014A browser failures
 
 Two unmodified `dashboard/scripts/smoke_all.py --browser` runs on the updated
 runtime scored 55/56 and 53/56. Both passed the secure browser suite, expiry
